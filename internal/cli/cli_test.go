@@ -3,6 +3,7 @@ package cli_test
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +12,20 @@ import (
 
 	"github.com/gatework/bam-cli/internal/cli"
 )
+
+func TestHelpOutputFailure(t *testing.T) {
+	t.Parallel()
+	reader, output := io.Pipe()
+	if err := reader.Close(); err != nil {
+		t.Fatal(err)
+	}
+	defer output.Close()
+	var diagnostic bytes.Buffer
+	code := cli.Run(t.Context(), []string{"help", "deploy"}, output, &diagnostic)
+	if code != 1 || !strings.Contains(diagnostic.String(), "标准输出") {
+		t.Fatalf("exit %d, diagnostic %s", code, &diagnostic)
+	}
+}
 
 func TestHelpWithoutConfiguration(t *testing.T) {
 	t.Parallel()
@@ -53,7 +68,7 @@ func exampleLine(help, command string) string {
 
 func TestInvalidCommandsExitTwo(t *testing.T) {
 	t.Parallel()
-	for _, args := range [][]string{{"bogus"}, {"flush"}, {"deploy", "invalid-service"}, {"dns", "bogus"}, {"dns", "zone", "bogus"}, {"dhcp", "reservation", "add", "192.0.2.20"}, {"dns", "cache", "flush", "example.test", "--bogus"}} {
+	for _, args := range [][]string{{"bogus"}, {"help", "bogus"}, {"help", "deploy", "bogus"}, {"completion", "bogus"}, {"completion", "zsh", "extra"}, {"flush"}, {"deploy", "invalid-service"}, {"dns", "bogus"}, {"dns", "zone", "bogus"}, {"dhcp", "reservation", "add", "192.0.2.20"}, {"dns", "cache", "flush", "example.test", "--bogus"}} {
 		var out, errs bytes.Buffer
 		if got := cli.Run(t.Context(), args, &out, &errs); got != 2 {
 			t.Errorf("%v exit %d, stdout %q, stderr %q", args, got, out.String(), errs.String())

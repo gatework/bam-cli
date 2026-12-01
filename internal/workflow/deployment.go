@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -39,26 +40,80 @@ type Deployment struct {
 // Deploy submits each server once and optionally waits for its terminal task state.
 func Deploy(ctx context.Context, client *deployment.Client, service deployment.Service, servers []Target, wait bool, options []bam.WriteOption) ([]Deployment, error) {
 	results, failure := submitDeployments(ctx, client, service, servers, wait, options)
-	if wait {
-		deadline, cancel := context.WithTimeout(ctx, 5*time.Minute)
-		defer cancel()
-		for i, result := range results {
-			if result.TaskID <= 0 {
-				continue
-			}
-			task, err := client.Tasks().Wait(deadline, result.TaskID, deployment.WaitOptions{})
-			if task.State != "" {
-				results[i].State = string(task.State)
-				results[i].Message = task.Message
-			}
-			if err != nil {
-				_, terminal := errors.AsType[*deployment.FailureError](err)
-				results[i].WaitUnconfirmed = !terminal
-				failure = errors.Join(failure, fmt.Errorf("部署任务 %d：%w", result.TaskID, err))
-			}
+	if !wait {
+		return results, failure
+	}
+	deadline, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	return results, errors.Join(failure, waitDeployments(deadline, client.Tasks(), results))
+}
+
+// Give every outstanding task an observation per round. A busy server must not
+// consume the whole deadline before other servers' terminal receipts are read.
+func waitDeployments(ctx context.Context, tasks deployment.Tasks, results []Deployment) error {
+	var pending []int
+	for i, result := range results {
+		if result.TaskID > 0 && !result.terminal() {
+			pending = append(pending, i)
 		}
 	}
-	return results, failure
+	failures := make([]error, len(results))
+	for len(pending) > 0 {
+		err := RunParallel(ctx, len(pending), func(j int) error {
+			i := pending[j]
+			r := &results[i]
+			task, err := tasks.Get(ctx, r.TaskID)
+			if err == nil {
+				r.State, r.Message = string(task.State), task.Message
+				err = taskError(task)
+			}
+			if err != nil {
+				r.WaitUnconfirmed = !r.terminal()
+				failures[i] = fmt.Errorf("部署任务 %d：%w", r.TaskID, err)
+			}
+			return nil
+		})
+		pending = slices.DeleteFunc(pending, func(i int) bool { return failures[i] != nil || results[i].terminal() })
+		if len(pending) == 0 {
+			break
+		}
+		if err == nil {
+			select {
+			case <-ctx.Done():
+				err = ctx.Err()
+			case <-time.After(time.Second):
+			}
+		}
+		if err != nil {
+			for _, i := range pending {
+				results[i].WaitUnconfirmed = true
+				failures[i] = fmt.Errorf("部署任务 %d：%w", results[i].TaskID, err)
+			}
+			break
+		}
+	}
+	return errors.Join(failures...)
+}
+
+func (r Deployment) terminal() bool {
+	switch deployment.State(r.State) { //nolint:exhaustive // Only terminal states end observation.
+	case deployment.StateCompleted, deployment.StateCompletedWithWarnings, deployment.StateFailed, deployment.StateCancelled:
+		return true
+	default:
+		return false
+	}
+}
+
+func taskError(task deployment.Task) error {
+	switch task.State { //nolint:exhaustive // Unknown and future states require confirmation.
+	case deployment.StateCompleted, deployment.StateCompletedWithWarnings, deployment.StateQueued,
+		deployment.StatePending, deployment.StateRunning, deployment.StateCancelling:
+		return nil
+	case deployment.StateFailed, deployment.StateCancelled:
+		return &deployment.FailureError{Task: task}
+	default:
+		return &deployment.StateError{Task: task}
+	}
 }
 
 func submitDeployments(ctx context.Context, client *deployment.Client, service deployment.Service, servers []Target, wait bool, options []bam.WriteOption) ([]Deployment, error) {
@@ -101,12 +156,10 @@ func submitDeployment(ctx context.Context, client *deployment.Client, service de
 
 func checkDeploymentSubmission(result *Deployment, wait bool) error {
 	if result.TaskID > 0 {
-		switch deployment.State(result.State) { //nolint:exhaustive // Other states require verification.
-		case deployment.StateCompleted, deployment.StateCompletedWithWarnings, deployment.StateQueued,
-			deployment.StatePending, deployment.StateRunning, deployment.StateCancelling:
-			return nil
-		case deployment.StateFailed, deployment.StateCancelled:
-			return &deployment.FailureError{Task: deployment.Task{ID: result.TaskID, State: deployment.State(result.State), Message: result.Message}}
+		task := deployment.Task{ID: result.TaskID, State: deployment.State(result.State), Message: result.Message}
+		err := taskError(task)
+		if _, unknown := errors.AsType[*deployment.StateError](err); !unknown {
+			return err
 		}
 		if wait {
 			return nil

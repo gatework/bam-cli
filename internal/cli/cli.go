@@ -51,17 +51,24 @@ func Run(ctx context.Context, args []string, out, stderr io.Writer) int {
 	var opts options
 	root := newRoot(&opts) //nolint:contextcheck // Cobra delivers the context to deferred handlers via ExecuteContext.
 	root.SetArgs(args)
-	root.SetOut(out)
+	stdout := ncli.CheckedWriter(out)
+	root.SetOut(stdout)
 	root.SetErr(stderr)
 	configureChineseHelp(root)
-	if err := root.ExecuteContext(ctx); err != nil {
+	err := root.ExecuteContext(ctx)
+	if errors.Is(ctx.Err(), context.Canceled) || errors.Is(err, context.Canceled) {
+		fmt.Fprintln(stderr, "bam：操作已取消")
+		return term.ExitInterrupted
+	}
+	if writeErr := stdout.Err(); writeErr != nil {
+		fmt.Fprintln(stderr, "bam：写入标准输出失败：", writeErr)
+		return term.ExitError
+	}
+	if err != nil {
 		if message := displayError(err); message != "" {
 			_, _ = fmt.Fprintln(stderr, "bam：", message)
 		}
-		if errors.Is(ctx.Err(), context.Canceled) || errors.Is(err, context.Canceled) {
-			return term.ExitInterrupted
-		}
-		if _, ok := errors.AsType[usageError](err); ok {
+		if _, ok := errors.AsType[usageError](err); ok || errors.Is(err, ncli.ErrUsage) {
 			return term.ExitUsage
 		}
 		return term.ExitError

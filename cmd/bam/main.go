@@ -7,6 +7,8 @@ import (
 	"os/signal"
 	"syscall"
 
+	ncli "github.com/gatework/netops/cli"
+
 	"github.com/gatework/bam-cli/internal/cache"
 	"github.com/gatework/bam-cli/internal/cli"
 )
@@ -16,10 +18,12 @@ func main() {
 }
 
 func run() int {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	if len(os.Args) == 2 && os.Args[1] == cache.WorkerArgument {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
 		return cache.RunWorker(ctx, os.Stdin, os.Stdout)
 	}
-	return cli.Run(ctx, os.Args[1:], os.Stdout, os.Stderr)
+	return ncli.RunProcess(func(ctx context.Context) int {
+		return cli.Run(ctx, os.Args[1:], os.Stdout, os.Stderr)
+	})
 }

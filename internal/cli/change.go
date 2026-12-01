@@ -113,7 +113,7 @@ func (o *options) executeChange(cmd *cobra.Command, api *session, service deploy
 			o.forwardOutput.stage("写入 BAM")
 		}
 		groups := workflow.GroupViews(steps)
-		err = workflow.RunViews(ctx, len(groups), func(i int) error { return workflow.ApplySteps(ctx, groups[i], nil) })
+		err = workflow.RunParallel(ctx, len(groups), func(i int) error { return workflow.ApplySteps(ctx, groups[i], nil) })
 	} else {
 		err = workflow.ApplySteps(ctx, steps, func(s step) {
 			if !fixedBinding && o.dnsRecord == nil {

@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+
+	ncli "github.com/gatework/netops/cli"
 )
 
 const chineseUsage = `用法
@@ -83,11 +85,15 @@ func localizeHelp(cmd *cobra.Command) {
 		cmd.Short = "查看指定命令的帮助"
 		cmd.Long = "通过命令路径查看用法和选项。"
 		cmd.Use = "help [命令]"
+		cmd.RunE = ncli.ShowHelp
 	case "completion":
+		cmd.Args = argsCount(0)
+		cmd.RunE = func(cmd *cobra.Command, _ []string) error { return cmd.Help() }
 		cmd.Short = "生成 Shell 补全脚本"
 		cmd.Long = "选择 Shell 并生成命令补全脚本。可用 Shell 包括 bash、zsh、fish 和 powershell。"
 	case "bash", "zsh", "fish", "powershell":
 		if cmd.Parent() != nil && cmd.Parent().Name() == "completion" {
+			cmd.Args = argsCount(0)
 			cmd.Short = fmt.Sprintf("生成 %s 补全脚本", cmd.Name())
 			cmd.Long = fmt.Sprintf("将 bam completion %s 的输出加载到当前 Shell，或写入该 Shell 的补全目录。", cmd.Name())
 			if flag := cmd.Flags().Lookup("no-descriptions"); flag != nil {

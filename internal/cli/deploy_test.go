@@ -1,12 +1,17 @@
 package cli_test
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/gatework/bam-cli/internal/cli"
+	"github.com/gatework/bam-cli/internal/workflow"
 )
 
 func TestCRUDSubmitsDeploymentWithoutServerFlag(t *testing.T) {
@@ -116,5 +121,64 @@ func TestDeployWaitReportsUnconfirmedTaskAndServer(t *testing.T) {
 	if code != 1 || !strings.Contains(out, `"server_name":"BDDS01"`) || !strings.Contains(out, `"task_id":103`) ||
 		!strings.Contains(out, `"wait_unconfirmed":true`) || strings.Contains(errs, "/api/v2/") {
 		t.Fatalf("unexpected wait outcome: exit %d, stdout %s, stderr %s", code, out, errs)
+	}
+}
+
+func TestDeployWaitNeedsAnObservation(t *testing.T) {
+	path, _ := mockBAM(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v2/deployments/42" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+		w.WriteHeader(http.StatusGatewayTimeout)
+	})
+	for _, format := range []string{"text", "json"} {
+		code, out, diag := invokeHuman(t, path, "deploy", "wait", "42", "--format", format)
+		if code != 1 || out != "" || !strings.Contains(diag, "部署任务 42") {
+			t.Errorf("%s: exit %d, report %q, diagnostic %q", format, code, out, diag)
+		}
+	}
+}
+
+func TestDeployWaitObservesOtherServersBeforeInterruptedTask(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var polls, submissions atomic.Int32
+	path, _ := mockBAM(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/v2/servers/1", "GET /api/v2/servers/2", "GET /api/v2/servers/3":
+			id := strings.TrimPrefix(r.URL.Path, "/api/v2/servers/")
+			send(t, w, fmt.Sprintf(`{"id":%s,"type":"Server","configuration":{"id":1}}`, id))
+		case "POST /api/v2/servers/1/deployments", "POST /api/v2/servers/2/deployments", "POST /api/v2/servers/3/deployments":
+			submissions.Add(1)
+			id := strings.Split(r.URL.Path, "/")[4]
+			state := "QUEUED"
+			if id == "3" {
+				state = "COMPLETED_WITH_WARNINGS"
+			}
+			send(t, w, fmt.Sprintf(`{"id":10%s,"type":"FullDeployment","state":%q}`, id, state))
+		case "GET /api/v2/deployments/101":
+			if polls.Add(1) == 2 {
+				cancel()
+				<-r.Context().Done()
+				return
+			}
+			send(t, w, `{"id":101,"type":"FullDeployment","state":"RUNNING"}`)
+		case "GET /api/v2/deployments/102":
+			send(t, w, `{"id":102,"type":"FullDeployment","state":"COMPLETED"}`)
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	var out, diagnostic bytes.Buffer
+	code := cli.Run(ctx, []string{"--config", path, "--json", "deploy", "dns", "--server-id", "1,2,3", "--wait"}, &out, &diagnostic)
+	var report struct{ Result []workflow.Deployment }
+	if err := json.Unmarshal(out.Bytes(), &report); err != nil || code != 130 || len(report.Result) != 3 || submissions.Load() != 3 {
+		t.Fatalf("exit %d, submissions %d, report %s, diagnostic %s", code, submissions.Load(), &out, &diagnostic)
+	}
+	a, b, c := report.Result[0], report.Result[1], report.Result[2]
+	if a.TaskID != 101 || a.State != "RUNNING" || !a.WaitUnconfirmed || b.TaskID != 102 || b.State != "COMPLETED" ||
+		b.WaitUnconfirmed || c.TaskID != 103 || c.State != "COMPLETED_WITH_WARNINGS" || c.WaitUnconfirmed {
+		t.Fatalf("unexpected task receipts: %+v", report.Result)
 	}
 }

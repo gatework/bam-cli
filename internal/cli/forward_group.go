@@ -128,7 +128,7 @@ func executeForwardWave(cmd *cobra.Command, o *options, api *session, p preset, 
 		o.forwardOutput.stage("写入 BAM")
 	}
 	failures := make([]error, len(jobs))
-	err := workflow.RunViews(cmd.Context(), len(jobs), func(j int) error { failures[j] = workflow.ApplySteps(cmd.Context(), jobs[j].steps, nil); return nil })
+	err := workflow.RunParallel(cmd.Context(), len(jobs), func(j int) error { failures[j] = workflow.ApplySteps(cmd.Context(), jobs[j].steps, nil); return nil })
 	for j, job := range jobs {
 		if failures[j] != nil {
 			row := &items[job.index].row

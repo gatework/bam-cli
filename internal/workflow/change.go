@@ -81,7 +81,7 @@ func PreflightViews(ctx context.Context, views []int64, parallel bool, plan func
 		return nil
 	}
 	if parallel {
-		if err := RunViews(ctx, len(views), prepare); err != nil {
+		if err := RunParallel(ctx, len(views), prepare); err != nil {
 			return nil, err
 		}
 	} else {
@@ -103,8 +103,8 @@ type StepError struct {
 func (e *StepError) Error() string { return fmt.Sprintf("%s: %v", e.Action, e.Err) }
 func (e *StepError) Unwrap() error { return e.Err }
 
-// RunViews starts up to five view workers and waits for their requests before returning an error.
-func RunViews(ctx context.Context, count int, run func(int) error) error {
+// RunParallel runs groups of up to five operations, finishing the current group before returning an error.
+func RunParallel(ctx context.Context, count int, run func(int) error) error {
 	for first := 0; first < count; first += 5 {
 		if err := ctx.Err(); err != nil {
 			return err

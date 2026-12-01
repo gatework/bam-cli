@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/netip"
 	"slices"
 	"time"
@@ -114,23 +115,28 @@ func deployCommands(o *options) *cobra.Command {
 		route.MarkFlagsMutuallyExclusive("server-id", "network")
 	}
 	root.AddCommand(submit)
-	for _, action := range []string{"status", "wait"} {
-		root.AddCommand(command(action+" <task-id>", "按任务 ID 查看或等待部署", 1, o.operation(func(cmd *cobra.Command, args []string, api *session) error {
-			id, err := idArg(args[0])
+	root.AddCommand(taskCommand(o, "status"), taskCommand(o, "wait"))
+	return root
+}
+
+func taskCommand(o *options, action string) *cobra.Command {
+	return command(action+" <task-id>", "按任务 ID 查看或等待部署", 1, o.operation(func(cmd *cobra.Command, args []string, api *session) error {
+		id, err := idArg(args[0])
+		if err != nil {
+			return err
+		}
+		tasks := deployment.New(api.client).Tasks()
+		if action == "status" {
+			task, err := tasks.Get(cmd.Context(), id)
 			if err != nil {
 				return err
 			}
-			tasks := deployment.New(api.client).Tasks()
-			if action == "status" {
-				task, err := tasks.Get(cmd.Context(), id)
-				if err != nil {
-					return err
-				}
-				return emit(cmd, o, task)
-			}
-			task, err := tasks.Wait(cmd.Context(), id, deployment.WaitOptions{Timeout: 5 * time.Minute})
-			return errors.Join(emit(cmd, o, task), err)
-		})))
-	}
-	return root
+			return emit(cmd, o, task)
+		}
+		task, err := tasks.Wait(cmd.Context(), id, deployment.WaitOptions{Timeout: 5 * time.Minute})
+		if task.ID == 0 {
+			return fmt.Errorf("部署任务 %d 尚未取得状态：%w", id, err)
+		}
+		return errors.Join(emit(cmd, o, task), err)
+	}))
 }
