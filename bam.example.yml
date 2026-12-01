@@ -1,0 +1,41 @@
+bam:
+  url: https://bam.example.test
+  configuration_id: 1
+  username: operator
+  # 内部 CA 证书示例。
+  # ca_file: certs/ca.pem
+dns:
+  default_view: 10
+  view_groups:
+    production: [10, 11, 12, 13, 14]
+  primary_interfaces:
+    10: 101
+    11: 102
+    12: 103
+    13: 102
+    14: 103
+  # 仅用于查询时的分类。地址须与 BAM 中实际配置一致。
+  forwarder_groups:
+    local: [223.5.5.5, 119.29.29.29]
+    global: [8.8.8.8, 1.1.1.1]
+  forward_profiles:
+    local:
+      primary: 201
+      secondaries: [202]
+    global:
+      primary: 301
+      secondaries: [302]
+  response_policy_id: 50
+ipam:
+  protected_network_ids: [60]
+ssh:
+  hosts: [cache1.example.test, cache2.example.test]
+  # 按连接 IP 或 IP:端口为缓存节点标注设备名称。
+  # host_names: {192.0.2.10: BDDS01}
+  # 仅列出允许自动更新指纹的受控代理端点。
+  # proxy_hosts: [192.0.2.10]
+  username: operator
+  known_hosts: ~/.ssh/known_hosts
+  # 使用 SSH 密钥时填写。
+  # identity_file: ~/.ssh/id_ed25519
+  host_timeout: 3s

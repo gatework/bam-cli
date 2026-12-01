@@ -1,0 +1,21 @@
+declared:
+  - ./cmd/bam
+  - ./internal/cli
+  - ./internal/cache
+  - ./internal/config
+
+rules:
+  - name: command entry point
+    packages: [./cmd/bam]
+    only_local: [./internal/cli, ./internal/cache]
+  - name: CLI consumes the cache workflow and settings
+    packages: [./internal/cli]
+    only_local: [./internal/cache, ./internal/config]
+    deny: [github.com/gatework/net-connector/...]
+  - name: cache consumes settings and transport
+    packages: [./internal/cache]
+    only_local: [./internal/config]
+    deny: [github.com/gatework/bam, github.com/gatework/bam/...]
+  - name: settings are independent of the workflows
+    packages: [./internal/config]
+    deny: [./internal/cli, ./internal/cache, ./cmd/bam]

@@ -1,0 +1,637 @@
+package cli_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"encoding/pem"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/gatework/bam-cli/internal/cli"
+)
+
+func mockBAM(t *testing.T, handler http.HandlerFunc) (string, string) {
+	t.Helper()
+	t.Setenv("BAM_PASSWORD", "")
+	t.Setenv("BAM_API_TOKEN", "")
+	t.Setenv("BAM_BEARER_TOKEN", "synthetic-token")
+	server := httptest.NewTLSServer(handler)
+	t.Cleanup(server.Close)
+	dir := t.TempDir()
+	ca := filepath.Join(dir, "server.pem")
+	pemData := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
+	if err := os.WriteFile(ca, pemData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	config := fmt.Sprintf("bam: {url: %s, configuration_id: 1, ca_file: server.pem}\ndns:\n  default_view: 10\n  view_groups: {site: [10, 11, 12, 13, 14]}\n  primary_interfaces: {10: 101, 11: 101, 12: 101, 13: 101, 14: 101}\nipam: {protected_network_ids: [60]}\n", server.URL)
+	path := filepath.Join(dir, "bam.yml")
+	if err := os.WriteFile(path, []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path, server.URL
+}
+
+func invoke(t *testing.T, path string, args ...string) (int, string, string) {
+	t.Helper()
+	return invokeHuman(t, path, append([]string{"--json"}, args...)...)
+}
+
+func invokeHuman(t *testing.T, path string, args ...string) (int, string, string) {
+	t.Helper()
+	var stdout, stderr bytes.Buffer
+	args = append([]string{"--config", path, "--quiet"}, args...)
+	code := cli.Run(t.Context(), args, &stdout, &stderr)
+	return code, stdout.String(), stderr.String()
+}
+
+func TestGroupedLookupDistinguishesMissingViewFromMissingDomain(t *testing.T) {
+	path, _ := mockBAM(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/v2/views/10":
+			send(t, w, `{"id":10,"type":"View","configuration":{"id":1}}`)
+		case "GET /api/v2/views/11", "GET /api/v2/views/12", "GET /api/v2/views/13", "GET /api/v2/views/14":
+			w.WriteHeader(http.StatusNotFound)
+		case "GET /api/v2/zones":
+			send(t, w, `{"count":0,"data":[]}`)
+		default:
+			if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/deploymentOptions") {
+				send(t, w, `{"count":0,"data":[]}`)
+				return
+			}
+			t.Errorf("unexpected request %s %s", r.Method, r.URL)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	code, out, errs := invoke(t, path, "app.example.test", "--view-group", "site")
+	if code == 0 || !strings.Contains(errs, "查询未全部完成") {
+		t.Fatalf("lookup: exit %d, result %s, errors %s", code, out, errs)
+	}
+	var rows []struct {
+		ViewID        int64  `json:"view_id"`
+		Configuration string `json:"configuration"`
+		Error         string `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(out), &rows); err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 5 || rows[0].ViewID != 10 || rows[0].Configuration == "" || rows[0].Error != "" ||
+		rows[1].ViewID != 11 || rows[1].Configuration != "" || rows[1].Error == "" {
+		t.Fatalf("unexpected lookup rows: %s", out)
+	}
+}
+
+func send(t *testing.T, w http.ResponseWriter, value string) {
+	t.Helper()
+	w.Header().Set("Content-Type", "application/json")
+	if _, err := fmt.Fprint(w, value); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestFiveViewsPreflightAndPartialResult(t *testing.T) {
+	var writes atomic.Int64
+	path, _ := mockBAM(t, func(w http.ResponseWriter, r *http.Request) {
+		parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/v2/"), "/")
+		switch {
+		case parts[0] == "views" && len(parts) == 2 && r.Method == http.MethodGet:
+			send(t, w, fmt.Sprintf(`{"id":%s,"type":"View","configuration":{"id":1}}`, parts[1]))
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/views/10/deploymentRoles"):
+			send(t, w, `{"count":1,"data":[{"id":70,"type":"DNSDeploymentRole","roleType":"FORWARDING"}]}`)
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/deploymentRoles/70/interfaces"):
+			send(t, w, `{"count":1,"data":[{"id":101,"type":"NetworkInterface","deploymentRoleInterfaceType":"SERVICE"}]}`)
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/interfaces/101"):
+			send(t, w, `{"id":101,"type":"NetworkInterface","configuration":{"id":1},"server":{"id":200}}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/zones":
+			send(t, w, `{"count":0,"data":[]}`)
+		case parts[0] == "views" && len(parts) == 3 && parts[2] == "zones":
+			if r.Method == http.MethodGet {
+				send(t, w, `{"count":0,"data":[]}`)
+				return
+			}
+			writes.Add(1)
+			if parts[1] == "12" {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusAccepted)
+				send(t, w, `{"id":909,"type":"WorkflowRequest"}`)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusCreated)
+			id, _ := strconv.Atoi(parts[1])
+			send(t, w, fmt.Sprintf(`{"id":%d,"type":"Zone","name":"app.example.test","absoluteName":"app.example.test","view":{"id":%d}}`, id+500, id))
+		case parts[0] == "zones" && len(parts) == 3 && r.Method == http.MethodPost:
+			writes.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusCreated)
+			if parts[2] == "resourceRecords" {
+				if r.Header.Get("x-bcn-same-as-zone") != "true" {
+					t.Error("missing apex header")
+				}
+				send(t, w, `{"id":600,"type":"GenericRecord","recordType":"A","rdata":"192.0.2.42","absoluteName":"app.example.test"}`)
+			} else {
+				send(t, w, `{"id":700,"type":"DNSDeploymentRole","roleType":"PRIMARY"}`)
+			}
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	args := []string{"dns", "override", "set", "app.example.test", "--view-group", "site", "--data", "192.0.2.42", "--no-deploy"}
+	code, out, errs := invoke(t, path, append(args, "--dry-run")...)
+	if code != 0 || writes.Load() != 0 || !strings.Contains(out, `"view_id":14`) {
+		t.Fatalf("preview: exit %d, writes %d, result %s, errors %s", code, writes.Load(), out, errs)
+	}
+	code, out, errs = invoke(t, path, args...)
+	if code != 1 || writes.Load() != 7 || !strings.Contains(out, `"state":"partial"`) || !strings.Contains(out, `"state":"pending"`) {
+		t.Fatalf("apply: exit %d, writes %d, result %s, errors %s", code, writes.Load(), out, errs)
+	}
+}
+
+func TestReservationFixAndProtectedNetwork(t *testing.T) {
+	var writes, deployments atomic.Int64
+	path, _ := mockBAM(t, func(w http.ResponseWriter, r *http.Request) {
+		const network = `{"id":60,"type":"IPv4Network","configuration":{"id":1},"range":"192.0.2.0/24","gateway":"192.0.2.254"}`
+		const address = `{"id":8,"type":"IPv4Address","configuration":{"id":1},"address":"192.0.2.20","state":"DHCP_LEASED","macAddress":{"id":9,"address":"02:00:00:00:00:20"},"opaque":123}`
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/v2/networks":
+			send(t, w, `{"count":1,"data":[`+network+`]}`)
+		case "GET /api/v2/networks/60/deploymentRoles":
+			send(t, w, `{"count":1,"data":[{"id":70,"type":"DHCPDeploymentRole","roleType":"PRIMARY"}]}`)
+		case "GET /api/v2/deploymentRoles/70/interfaces":
+			send(t, w, `{"count":1,"data":[{"id":101,"type":"NetworkInterface","deploymentRoleInterfaceType":"PRIMARY"}]}`)
+		case "GET /api/v2/interfaces/101":
+			send(t, w, `{"id":101,"type":"NetworkInterface","configuration":{"id":1},"server":{"id":200}}`)
+		case "GET /api/v2/servers/200":
+			send(t, w, `{"id":200,"type":"Server","configuration":{"id":1}}`)
+		case "POST /api/v2/servers/200/deployments":
+			deployments.Add(1)
+			if writes.Load() != 1 {
+				t.Error("deployment submitted before writing the reservation")
+			}
+			send(t, w, `{"id":103,"type":"FullDeployment","service":"DHCPv4","state":"FAILED","message":"DHCP - Role is not defined"}`)
+		case "GET /api/v2/addresses":
+			send(t, w, `{"count":1,"data":[`+address+`]}`)
+		case "GET /api/v2/addresses/8":
+			send(t, w, address)
+		case "PUT /api/v2/addresses/8":
+			writes.Add(1)
+			var doc map[string]json.RawMessage
+			if err := json.NewDecoder(r.Body).Decode(&doc); err != nil {
+				t.Error(err)
+			}
+			if string(doc["state"]) != `"DHCP_RESERVED"` || string(doc["opaque"]) != "123" {
+				t.Errorf("unexpected address update: %v", doc)
+			}
+			send(t, w, strings.Replace(address, "DHCP_LEASED", "DHCP_RESERVED", 1))
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	preview, plan, errors := invoke(t, path, "ip-assign", "192.0.2.20", "--dry-run")
+	if preview != 0 || !strings.Contains(plan, `"deployment_servers":[200]`) || writes.Load() != 0 || deployments.Load() != 0 {
+		t.Fatalf("preview: exit %d, result %s, errors %s", preview, plan, errors)
+	}
+	code, out, errs := invoke(t, path, "ip-assign", "192.0.2.20")
+	if code != 1 || writes.Load() != 1 || deployments.Load() != 1 || !strings.Contains(out, "DHCP_RESERVED") ||
+		!strings.Contains(out, `"state":"partial"`) || !strings.Contains(out, "Role is not defined") {
+		t.Fatalf("fix: exit %d, result %s, errors %s", code, out, errs)
+	}
+	code, _, errs = invoke(t, path, "ipam", "network", "delete", "192.0.2.0/24", "--no-deploy")
+	if code != 1 || writes.Load() != 1 || !strings.Contains(errs, "受保护") {
+		t.Fatalf("delete: exit %d, writes %d, errors %s", code, writes.Load(), errs)
+	}
+}
+
+func TestLegacyDefaultDeploymentUsesInterfaceOwner(t *testing.T) {
+	var writes atomic.Int64
+	path, _ := mockBAM(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/v2/responsePolicies/50":
+			send(t, w, `{"id":50,"type":"ResponsePolicy","configuration":{"id":1},"policyType":"BLOCKLIST"}`)
+		case "GET /api/v2/responsePolicies/50/policyItems":
+			send(t, w, `{"count":0,"data":[]}`)
+		case "GET /api/v2/views/10":
+			send(t, w, `{"id":10,"type":"View","configuration":{"id":1}}`)
+		case "GET /api/v2/views/10/deploymentRoles":
+			if r.URL.Query().Get("filter") != "" {
+				t.Error("BAM 9.6 rejects filters on child roles")
+			}
+			send(t, w, `{"count":1,"data":[{"id":70,"type":"DNSDeploymentRole","roleType":"FORWARDING"}]}`)
+		case "GET /api/v2/deploymentRoles/70/interfaces":
+			send(t, w, `{"count":2,"data":[{"id":101,"type":"PublishedInterface"},{"id":102,"type":"NetworkInterface"}]}`)
+		case "GET /api/v2/interfaces/101":
+			send(t, w, `{"id":101,"type":"PublishedInterface","server":{"id":200}}`)
+		case "GET /api/v2/interfaces/102":
+			send(t, w, `{"id":102,"type":"NetworkInterface","server":{"id":200}}`)
+		case "GET /api/v2/servers/200":
+			send(t, w, `{"id":200,"type":"Server","configuration":{"id":1}}`)
+		case "POST /api/v2/responsePolicies/50/policyItems":
+			if n := writes.Add(1); n != 1 {
+				t.Error("unexpected mutation order")
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusCreated)
+			send(t, w, `{"id":77,"type":"ResponsePolicyItem","name":"unwanted.example.test"}`)
+		case "POST /api/v2/servers/200/deployments":
+			if n := writes.Add(1); n != 2 {
+				t.Error("unexpected deployment ordering or duplicate deployment")
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusCreated)
+			send(t, w, `{"id":103,"type":"FullDeployment","service":"DNS","state":"QUEUED"}`)
+		case "GET /api/v2/deployments/103":
+			send(t, w, `{"id":103,"type":"FullDeployment","service":"DNS","state":"COMPLETED_WITH_WARNINGS"}`)
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	code, out, errs := invoke(t, path, "dns", "blacklist", "add", "unwanted.example.test", "--policy-id", "50", "--wait")
+	if code != 0 || writes.Load() != 2 || !strings.Contains(out, `"task_id":103,"state":"COMPLETED_WITH_WARNINGS"`) {
+		t.Fatalf("deploy: exit %d, writes %d, result %s, errors %s", code, writes.Load(), out, errs)
+	}
+}
+
+func TestReplaceZonePreviewIncludesExistingResources(t *testing.T) {
+	path, _ := mockBAM(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			t.Errorf("preview wrote %s", r.Method)
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		switch r.URL.Path {
+		case "/api/v2/views/10":
+			send(t, w, `{"id":10,"type":"View","configuration":{"id":1}}`)
+		case "/api/v2/zones":
+			if !strings.Contains(r.URL.Query().Get("filter"), `absoluteName:eq("app.example.test")`) {
+				send(t, w, `{"count":0,"data":[]}`)
+				return
+			}
+			send(t, w, `{"count":1,"data":[{"id":90,"type":"Zone","name":"app.example.test","absoluteName":"app.example.test","view":{"id":10}}]}`)
+		case "/api/v2/views/10/deploymentRoles":
+			send(t, w, `{"count":1,"data":[{"id":70,"type":"DNSDeploymentRole","roleType":"FORWARDING"}]}`)
+		case "/api/v2/deploymentRoles/70/interfaces":
+			send(t, w, `{"count":1,"data":[{"id":101,"type":"NetworkInterface"}]}`)
+		case "/api/v2/interfaces/101":
+			send(t, w, `{"id":101,"type":"NetworkInterface","configuration":{"id":1},"server":{"id":200}}`)
+		case "/api/v2/zones/90/resourceRecords":
+			send(t, w, `{"count":1,"data":[{"id":778,"type":"GenericRecord","absoluteName":"app.example.test","recordType":"A","rdata":"192.0.2.21"}]}`)
+		case "/api/v2/zones/90/zones", "/api/v2/zones/90/deploymentRoles", "/api/v2/zones/90/deploymentOptions":
+			send(t, w, `{"count":0,"data":[]}`)
+		default:
+			t.Errorf("unexpected request %s", r.URL)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	code, out, errs := invoke(t, path, "dns", "override", "set", "app.example.test", "--data", "192.0.2.22", "--replace-zone", "--dry-run", "--no-deploy")
+	for _, fragment := range []string{`"action":"delete_zone"`, `"object_id":90`, `"id":778`, `"action":"create_apex_record"`} {
+		if code != 0 || !strings.Contains(out, fragment) {
+			t.Fatalf("preview: exit %d, result %s, errors %s", code, out, errs)
+		}
+	}
+}
+
+func TestRecordListFindsExactOwnerInDefaultView(t *testing.T) {
+	path, _ := mockBAM(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/v2/views/10":
+			send(t, w, `{"id":10,"type":"View","configuration":{"id":1}}`)
+		case "GET /api/v2/zones":
+			filter := r.URL.Query().Get("filter")
+			if !strings.Contains(filter, "view.id:eq(10)") || strings.Contains(filter, "type:eq(") {
+				t.Error("unexpected zone lookup scope")
+			}
+			if strings.Contains(filter, `absoluteName:eq("app.example.test")`) {
+				send(t, w, `{"count":0,"data":[]}`)
+			} else {
+				send(t, w, `{"count":1,"data":[{"id":43,"type":"Zone","name":"example.test","absoluteName":"example.test","view":{"id":10}}]}`)
+			}
+		case "GET /api/v2/zones/43/deploymentRoles":
+			send(t, w, `{"count":1,"data":[{"id":90,"type":"DNSDeploymentRole","roleType":"PRIMARY"}]}`)
+		case "GET /api/v2/zones/43/resourceRecords":
+			send(t, w, `{"count":3,"data":[{"id":101,"type":"GenericRecord","absoluteName":"app.example.test","recordType":"A","rdata":"192.0.2.10"},{"id":102,"type":"TXTRecord","absoluteName":"App.Example.Test.","text":"test"},{"id":103,"type":"GenericRecord","absoluteName":"other.example.test","recordType":"A","rdata":"192.0.2.11"}]}`)
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	code, out, errs := invoke(t, path, "dns", "record", "list", "APP.EXAMPLE.TEST.")
+	if code != 0 || !strings.Contains(out, `"id":101`) || !strings.Contains(out, `"id":102`) || strings.Contains(out, `"id":103`) {
+		t.Fatalf("lookup exit %d, result %s, errors %s", code, out, errs)
+	}
+	var stdout, stderr bytes.Buffer
+	args := []string{"--config", path, "dns", "record", "list", "app.example.test"}
+	code = cli.Run(t.Context(), args, &stdout, &stderr)
+	out = stdout.String()
+	if code != 0 || !strings.Contains(out, "本地记录") || !strings.Contains(out, "192.0.2.10") || strings.Contains(out, "other.example.test") {
+		t.Fatalf("human lookup exit %d, result %s, errors %s", code, out, stderr.String())
+	}
+
+}
+
+func TestBAMPasswordFromPrivateConfiguration(t *testing.T) {
+	const password = "fixture-bam-password"
+	var logins atomic.Int64
+	path, endpoint := mockBAM(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "POST /api/v2/sessions":
+			logins.Add(1)
+			var body struct{ Username, Password string }
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Username != "operator" || body.Password != password {
+				t.Error("incorrect login request")
+			}
+			send(t, w, `{"id":1,"type":"UserSession","basicAuthenticationCredentials":"b3BlcmF0b3I6Zml4dHVyZQ=="}`)
+		case "GET /api/v2/configurations/1":
+			if r.Header.Get("Authorization") != "Basic b3BlcmF0b3I6Zml4dHVyZQ==" {
+				t.Error("BAM session token is missing")
+			}
+			send(t, w, `{"id":1,"type":"Configuration"}`)
+		case "PATCH /api/v2/sessions/current":
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	t.Setenv("BAM_BEARER_TOKEN", "")
+	source := fmt.Sprintf("bam: {url: %s, configuration_id: 1, ca_file: server.pem, username: operator, password: %s}", endpoint, password)
+	if err := os.WriteFile(path, []byte(source), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errs := invoke(t, path, "config", "check", "--live")
+	if code != 0 || logins.Load() != 1 || strings.Contains(out+errs, password) {
+		t.Fatalf("expected one protected login, got exit %d and %d login requests", code, logins.Load())
+	}
+}
+
+func TestRecordListExplainsForwardedName(t *testing.T) {
+	path, endpoint := mockBAM(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/v2/views/10":
+			send(t, w, `{"id":10,"type":"View","name":"Office","configuration":{"id":1}}`)
+		case "GET /api/v2/zones":
+			switch filter := r.URL.Query().Get("filter"); {
+			case strings.Contains(filter, "oa.example.test"):
+				send(t, w, `{"count":1,"data":[{"id":43,"type":"Zone","absoluteName":"oa.example.test","view":{"id":10}}]}`)
+			case strings.Contains(filter, "app.example.test"):
+				send(t, w, `{"count":1,"data":[{"id":44,"type":"Zone","absoluteName":"app.example.test","view":{"id":10}}]}`)
+			default:
+				send(t, w, `{"count":0,"data":[]}`)
+			}
+		case "GET /api/v2/zones/44/resourceRecords":
+			send(t, w, `{"count":1,"data":[{"id":104,"type":"GenericRecord","absoluteName":"app.example.test","recordType":"A","rdata":"192.0.2.10","ttl":3600}]}`)
+		case "GET /api/v2/zones/44/deploymentRoles":
+			send(t, w, `{"count":0,"data":[]}`)
+		case "GET /api/v2/zones/43/resourceRecords":
+			send(t, w, `{"count":0,"data":[]}`)
+		case "GET /api/v2/zones/43/deploymentRoles":
+			send(t, w, `{"count":2,"data":[{"id":91,"type":"DNSDeploymentRole","roleType":"FORWARDING"},{"id":92,"type":"DNSDeploymentRole","roleType":"PRIMARY"}]}`)
+		case "GET /api/v2/deploymentRoles/91/interfaces":
+			send(t, w, `{"count":1,"data":[{"id":11,"type":"NetworkInterface","deploymentRoleInterfaceType":"SERVICE","servicesIpv4Address":"192.0.2.200"}]}`)
+		case "GET /api/v2/deploymentRoles/92/interfaces":
+			send(t, w, `{"count":1,"data":[{"id":12,"type":"NetworkInterface","deploymentRoleInterfaceType":"SERVICE","managementAddress":"8.8.8.8"}]}`)
+		default:
+			if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/deploymentOptions") {
+				send(t, w, `{"count":0,"data":[]}`)
+				return
+			}
+			t.Errorf("unexpected request %s %s", r.Method, r.URL)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	source := fmt.Sprintf("bam: {url: %s, configuration_id: 1, ca_file: server.pem}\ndns: {default_view: 10, forwarder_groups: {global: ['8.8.8.8']}}", endpoint)
+	if err := os.WriteFile(path, []byte(source), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	code := cli.Run(t.Context(), []string{"--config", path, "dns", "record", "list", "oa.example.test"}, &stdout, &stderr)
+	if code != 0 || !strings.Contains(stdout.String(), "国际转发") || !strings.Contains(stdout.String(), "8.8.8.8") || strings.Contains(stdout.String(), "192.0.2.200") {
+		t.Fatalf("exit %d, result %q, errors %q", code, stdout.String(), stderr.String())
+	}
+	stdout.Reset()
+	stderr.Reset()
+	code = cli.Run(t.Context(), []string{"--config", path, "dns", "forward", "get", "oa.example.test"}, &stdout, &stderr)
+	expected := "oa.example.test · 国际转发\n  转发服务器  8.8.8.8\n"
+	if code != 0 || stdout.String() != expected {
+		t.Fatalf("forward get exit %d, result %q, errors %q", code, stdout.String(), stderr.String())
+	}
+	jsonCode, jsonOut, jsonErrs := invoke(t, path, "dns", "forward", "get", "oa.example.test")
+	if jsonCode != 0 || !strings.Contains(jsonOut, `"roles":[`) || !strings.Contains(jsonOut, `"profile":"custom"`) {
+		t.Fatalf("forward JSON exit %d, result %q, errors %q", jsonCode, jsonOut, jsonErrs)
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	code = cli.Run(t.Context(), []string{"--config", path, "oa.example.test", "--view", "10"}, &stdout, &stderr)
+	if code != 0 || !strings.Contains(stdout.String(), "国际转发") || !strings.Contains(stdout.String(), "8.8.8.8") {
+		t.Fatalf("lookup shortcut exit %d, result %q, errors %q", code, stdout.String(), stderr.String())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	code = cli.Run(t.Context(), []string{"--config", path, "app.example.test", "oa.example.test"}, &stdout, &stderr)
+	want := "app.example.test · 本地记录\n  视图  Office（ID 10）\n  A  192.0.2.10\n\n" + strings.Replace(expected, "\n", "\n  视图  Office（ID 10）\n", 1)
+	if code != 0 || stdout.String() != want {
+		t.Fatalf("batch lookup exit %d, stdout %q, stderr %q", code, &stdout, &stderr)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	code = cli.Run(t.Context(), []string{"--config", path, "app.example.test", "--detail"}, &stdout, &stderr)
+	if code != 0 || !strings.Contains(stdout.String(), "记录 ID 104 · TTL 3600 秒") || !strings.Contains(stdout.String(), "视图  Office（ID 10）") {
+		t.Fatalf("detail exit %d, stdout %q, stderr %q", code, &stdout, &stderr)
+	}
+	batchCode, batchOut, batchErrs := invoke(t, path, "missing.example.test", "oa.example.test")
+	if batchCode != 1 || !strings.Contains(batchOut, `"name":"missing.example.test"`) ||
+		!strings.Contains(batchOut, `"forwarders":["8.8.8.8"]`) {
+		t.Fatalf("batch JSON exit %d, stdout %s, stderr %s", batchCode, batchOut, batchErrs)
+	}
+
+	code, out, errs := invoke(t, path, "dns", "record", "list", "oa.example.test")
+	if code != 0 || strings.TrimSpace(out) != "[]" {
+		t.Fatalf("JSON exit %d, result %q, errors %q", code, out, errs)
+	}
+}
+
+func TestForwardLookupDistinguishesLocalZoneFromIncompleteLookup(t *testing.T) {
+	for _, test := range []struct {
+		name, roles, label string
+		exit               int
+	}{
+		{"local", `{"count":1,"data":[{"id":90,"type":"DNSDeploymentRole","roleType":"PRIMARY"}]}`, "区域未设置转发", 0},
+		{"incomplete", "", "转发配置未查全", 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			path, _ := mockBAM(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.Method + " " + r.URL.Path {
+				case "GET /api/v2/views/10":
+					send(t, w, `{"id":10,"type":"View","configuration":{"id":1}}`)
+				case "GET /api/v2/zones":
+					send(t, w, `{"count":1,"data":[{"id":43,"type":"Zone","absoluteName":"app.example.test","view":{"id":10}}]}`)
+				case "GET /api/v2/zones/43/deploymentRoles":
+					if test.roles == "" {
+						w.WriteHeader(http.StatusServiceUnavailable)
+						return
+					}
+					send(t, w, test.roles)
+				default:
+					t.Errorf("unexpected request %s %s", r.Method, r.URL)
+					w.WriteHeader(http.StatusNotFound)
+				}
+			})
+			var stdout, stderr bytes.Buffer
+			code := cli.Run(t.Context(), []string{"--config", path, "dns", "forward", "get", "app.example.test", "--view", "10"}, &stdout, &stderr)
+			if code != test.exit || stdout.String() != "app.example.test · 视图 10 · "+test.label+"\n" {
+				t.Fatalf("exit %d, result %q, errors %q", code, stdout.String(), stderr.String())
+			}
+		})
+	}
+}
+
+func TestLookupReusesSharedZoneAndPreservesOwnerMatching(t *testing.T) {
+	var zones, records, roles atomic.Int64
+	path, _ := mockBAM(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v2/views/10/deploymentOptions":
+			send(t, w, `{"count":0,"data":[]}`)
+		case "/api/v2/views/10":
+			send(t, w, `{"id":10,"type":"View","configuration":{"id":1}}`)
+		case "/api/v2/zones":
+			zones.Add(1)
+			if !strings.Contains(r.URL.Query().Get("filter"), "absoluteName:eq") {
+				t.Error("unfiltered zone query")
+			}
+			if strings.Contains(r.URL.Query().Get("filter"), `absoluteName:eq("example.test")`) {
+				send(t, w, `{"count":1,"data":[{"id":43,"type":"Zone","absoluteName":"example.test","view":{"id":10}}]}`)
+				return
+			}
+			send(t, w, `{"count":0,"data":[]}`)
+		case "/api/v2/zones/43/resourceRecords":
+			records.Add(1)
+			if filter := r.URL.Query().Get("filter"); !strings.Contains(filter, `absoluteName:eq("a.sub.example.test")`) || !strings.Contains(filter, `absoluteName:eq("b.sub.example.test")`) {
+				t.Errorf("unexpected owner filter %q", filter)
+			}
+			if r.URL.Query().Get("offset") == "1" {
+				send(t, w, `{"count":1,"data":[{"id":51,"type":"GenericRecord","absoluteName":"b.sub.example.test","recordType":"A","rdata":"192.0.2.2"}]}`)
+				return
+			}
+			send(t, w, `{"count":1,"data":[{"id":50,"type":"GenericRecord","absoluteName":"A.SUB.EXAMPLE.TEST.","recordType":"A","rdata":"192.0.2.1"}],"_links":{"next":{"href":"?offset=1"}}}`)
+		case "/api/v2/zones/43/deploymentRoles":
+			roles.Add(1)
+			send(t, w, `{"count":0,"data":[]}`)
+		default:
+			t.Errorf("unexpected %s", r.URL)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	code, out, errs := invoke(t, path, "dns", "lookup", "a.sub.example.test", "B.SUB.EXAMPLE.TEST.", "--view", "10")
+	if code != 0 || zones.Load() != 2 || records.Load() != 2 || roles.Load() != 1 ||
+		!strings.Contains(out, `"value":"192.0.2.1"`) || !strings.Contains(out, `"value":"192.0.2.2"`) {
+		t.Fatalf("exit %d, zone/records/roles %d/%d/%d, stdout %s, stderr %s", code, zones.Load(), records.Load(), roles.Load(), out, errs)
+	}
+}
+
+func TestGroupedLookupRunsViewsConcurrentlyAndShowsNames(t *testing.T) {
+	var started atomic.Int64
+	ready := make(chan struct{})
+	path, _ := mockBAM(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v2/views/10", "/api/v2/views/11":
+			id := strings.TrimPrefix(r.URL.Path, "/api/v2/views/")
+			if started.Add(1) == 2 {
+				close(ready)
+			}
+			select {
+			case <-ready:
+			case <-time.After(time.Second):
+				t.Error("view reads ran serially")
+				w.WriteHeader(http.StatusGatewayTimeout)
+				return
+			}
+			send(t, w, fmt.Sprintf(`{"id":%s,"type":"View","name":"Office-%s","configuration":{"id":1}}`, id, id))
+		case "/api/v2/views/12", "/api/v2/views/13", "/api/v2/views/14":
+			id := strings.TrimPrefix(r.URL.Path, "/api/v2/views/")
+			send(t, w, fmt.Sprintf(`{"id":%s,"type":"View","name":"Office-%s","configuration":{"id":1}}`, id, id))
+		case "/api/v2/zones":
+			send(t, w, `{"count":0,"data":[]}`)
+		default:
+			if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/deploymentOptions") {
+				send(t, w, `{"count":0,"data":[]}`)
+				return
+			}
+			t.Errorf("unexpected request %s", r.URL)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	var out, stderr bytes.Buffer
+	if code := cli.Run(t.Context(), []string{"--config", path, "app.example.test", "--view-group", "site"}, &out, &stderr); code != 0 ||
+		!strings.Contains(out.String(), "视图  Office-10（ID 10）、Office-11（ID 11）、Office-12（ID 12）、Office-13（ID 13）、Office-14（ID 14）") {
+		t.Fatalf("exit=%d, stdout=%s, stderr=%s", code, &out, &stderr)
+	}
+}
+
+func TestLookupReportsInheritedForwardingOption(t *testing.T) {
+	var projected, complete atomic.Int64
+	path, _ := mockBAM(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v2/views/10":
+			send(t, w, `{"id":10,"type":"View","name":"Office","configuration":{"id":1}}`)
+		case "/api/v2/views/10/deploymentOptions":
+			if r.URL.Query().Get("fields") == "id,type,name" {
+				projected.Add(1)
+				send(t, w, `{"count":1,"data":[{"id":69,"type":"DNSOption","name":"match-clients"}]}`)
+				return
+			}
+			complete.Add(1)
+			send(t, w, `{"count":1,"data":[{"id":69,"type":"DNSOption","name":"match-clients","value":["!192.0.2.1","192.0.2.0/24","OfficeClients"]}]}`)
+		case "/api/v2/zones":
+			send(t, w, `{"count":1,"data":[{"id":43,"type":"Zone","absoluteName":"example.test","view":{"id":10},"deploymentEnabled":false}]}`)
+		case "/api/v2/zones/43/resourceRecords", "/api/v2/zones/43/deploymentRoles":
+			send(t, w, `{"count":0,"data":[]}`)
+		case "/api/v2/zones/43/deploymentOptions":
+			send(t, w, `{"count":1,"data":[{"id":70,"type":"DNSOption","name":"forwarding","value":["no","127.0.0.1"],"_links":{"up":{"href":"/api/v2/views/10"}}}]}`)
+		default:
+			t.Errorf("unexpected request %s", r.URL)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	var stdout, stderr bytes.Buffer
+	code := cli.Run(t.Context(), []string{"--config", path, "app.example.test"}, &stdout, &stderr)
+	for _, want := range []string{"无直接记录 · 继承转发选项", "视图 Office（ID 10）", "127.0.0.1", "未启用部署", "Office（ID 10）［客户端匹配］"} {
+		if code != 0 || !strings.Contains(stdout.String(), want) {
+			t.Fatalf("missing %q, exit %d, stdout %s, stderr %s", want, code, &stdout, &stderr)
+		}
+	}
+	if strings.Contains(stdout.String(), "OfficeClients") || strings.Contains(stdout.String(), "192.0.2.0/24") {
+		t.Fatalf("default output exposed client rules: %s", &stdout)
+	}
+
+	for _, args := range [][]string{
+		{"app.example.test", "--client-matches"},
+		{"dns", "lookup", "app.example.test", "--client-matches"},
+	} {
+		stdout.Reset()
+		stderr.Reset()
+		code := cli.Run(t.Context(), append([]string{"--config", path}, args...), &stdout, &stderr)
+		if code != 0 || !strings.Contains(stdout.String(), "1. !192.0.2.1\n    2. 192.0.2.0/24\n    3. OfficeClients") {
+			t.Fatalf("exit %d, stdout %s, stderr %s", code, &stdout, &stderr)
+		}
+	}
+
+	code, jsonOut, jsonErr := invoke(t, path, "dns", "lookup", "app.example.test")
+	if code != 0 || !strings.Contains(jsonOut, `"entries":["!192.0.2.1","192.0.2.0/24","OfficeClients"]`) {
+		t.Fatalf("exit %d, JSON %s, stderr %s", code, jsonOut, jsonErr)
+	}
+	if projected.Load() != 1 || complete.Load() != 3 {
+		t.Fatalf("received %d projected and %d complete rule requests", projected.Load(), complete.Load())
+	}
+
+}
