@@ -78,11 +78,11 @@ func planRoles(o *options, client *dns.Client, zone *dns.Zone, existing []zoneRo
 	for _, spec := range additions {
 		if index := slices.IndexFunc(remaining, func(role zoneRole) bool { return role.Type == dns.RolePrimary && spec.RoleType == dns.RolePrimary }); index >= 0 {
 			id := remaining[index].ID
-			steps = append(steps, step{Action: "update_zone_primary", ObjectID: id, Detail: spec, apply: func(ctx context.Context) (any, error) {
+			steps = append(steps, step{Action: "update_zone_primary", ObjectID: id, Detail: spec, Apply: func(ctx context.Context) (any, error) {
 				return client.ZoneRoles(zone.ID).Update(ctx, id, dns.RoleChanges{Interfaces: bam.Set(spec.Interfaces)}, o.writeOptions()...)
 			}})
 		} else {
-			steps = append(steps, step{Action: "create_zone_role", Detail: spec, apply: func(ctx context.Context) (any, error) {
+			steps = append(steps, step{Action: "create_zone_role", Detail: spec, Apply: func(ctx context.Context) (any, error) {
 				return client.ZoneRoles(zone.ID).Create(ctx, spec, o.writeOptions()...)
 			}})
 		}

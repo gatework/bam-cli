@@ -124,7 +124,7 @@ func (o *options) zoneAction(cmd *cobra.Command, api *session, client *dns.Clien
 		if err != nil {
 			return err
 		}
-		return o.applyDNS(cmd, api, step{Action: "create_zone", ViewID: view, Detail: fqdn, apply: func(ctx context.Context) (any, error) {
+		return o.applyDNS(cmd, api, step{Action: "create_zone", ViewID: view, Detail: fqdn, Apply: func(ctx context.Context) (any, error) {
 			return children.Create(ctx, spec, optionsWith(o, dns.WithMultiLabelZoneNames(true))...)
 		}})
 	}
@@ -141,7 +141,7 @@ func (o *options) zoneAction(cmd *cobra.Command, api *session, client *dns.Clien
 		}
 		changes := dns.ZoneChanges{Name: changed(cmd, "name", name), DeploymentEnabled: changed(cmd, "deployment-enabled", enabled)}
 		entry.Action = "update_zone"
-		entry.apply = func(ctx context.Context) (any, error) {
+		entry.Apply = func(ctx context.Context) (any, error) {
 			return client.GlobalZones().Update(ctx, zone.ID, changes, o.writeOptions()...)
 		}
 	case "delete":
@@ -150,7 +150,7 @@ func (o *options) zoneAction(cmd *cobra.Command, api *session, client *dns.Clien
 		if err != nil {
 			return err
 		}
-		entry.apply = func(ctx context.Context) (any, error) {
+		entry.Apply = func(ctx context.Context) (any, error) {
 			return nil, client.GlobalZones().Delete(ctx, zone.ID, o.writeOptions()...)
 		}
 	}
@@ -208,7 +208,7 @@ func (o *options) blacklistAction(cmd *cobra.Command, api *session, items respon
 	}
 	entry, err := items.Find(ctx, name)
 	if action == "add" && errors.Is(err, bam.ErrNotFound) {
-		return o.applyDNS(cmd, api, step{Action: "create_policy_item", Detail: name, apply: func(ctx context.Context) (any, error) {
+		return o.applyDNS(cmd, api, step{Action: "create_policy_item", Detail: name, Apply: func(ctx context.Context) (any, error) {
 			return items.Create(ctx, responsepolicy.ItemSpec{Name: name}, o.writeOptions()...)
 		}})
 	}
@@ -225,7 +225,7 @@ func (o *options) blacklistAction(cmd *cobra.Command, api *session, items respon
 		if err != nil {
 			return err
 		}
-		return o.applyDNS(cmd, api, step{Action: "update_policy_item", ObjectID: entry.ID, Detail: replacement, apply: func(ctx context.Context) (any, error) {
+		return o.applyDNS(cmd, api, step{Action: "update_policy_item", ObjectID: entry.ID, Detail: replacement, Apply: func(ctx context.Context) (any, error) {
 			return items.Update(ctx, entry.ID, responsepolicy.ItemChanges{Name: bam.Set(replacement)}, o.writeOptions()...)
 		}})
 	case "delete":

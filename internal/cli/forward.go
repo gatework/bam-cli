@@ -105,9 +105,6 @@ func runForwardTasks(cmd *cobra.Command, o *options, connection *commandSession,
 
 func runSingleForward(cmd *cobra.Command, o *options, connection *commandSession, plan preset, task domainTask) error {
 	return connection.run(cmd.Context(), func(api *session) error {
-		if o.json {
-			return plan.set(cmd, o, api, task.Name)
-		}
 		o.forwardOutput.metadata = api.forward
 		opts := *o
 		row := domainTaskResult{Name: task.Name}
@@ -115,6 +112,9 @@ func runSingleForward(cmd *cobra.Command, o *options, connection *commandSession
 		err := plan.set(cmd, &opts, api, row.Name)
 		if row.Result == nil {
 			return err
+		}
+		if o.json {
+			return errors.Join(emit(cmd, o, row.Result), err)
 		}
 		row.State = taskState(row.Result, err)
 		row.Error = ""

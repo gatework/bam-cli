@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/gatework/bam-cli/internal/workflow"
+
 	"github.com/spf13/cobra"
 
 	"github.com/gatework/bam"
@@ -46,7 +48,7 @@ func (p *poolPlan) bindServer(ctx context.Context, api *session, o *options, sel
 		if members.primary != server.ID {
 			var nodes []string
 			for _, target := range targets {
-				nodes = append(nodes, target.label())
+				nodes = append(nodes, targetLabel(target))
 			}
 			return fmt.Errorf("网段 %s 的现有 DHCP 角色由 %s 负责，所选 BDDS %s 与当前主节点不符。未写入 BAM",
 				p.scope.cidr, strings.Join(nodes, "、"), consoleText(selector))
@@ -71,7 +73,7 @@ func (p *poolPlan) bindServer(ctx context.Context, api *session, o *options, sel
 		Interfaces: [1]dhcp.RoleInterface{{ID: iface.ID, Type: iface.Type, DeploymentRoleInterfaceType: "PRIMARY"}},
 	}
 	network := p.network
-	p.steps = append(p.steps, step{Action: "create_dhcp_role", Detail: binding, apply: func(ctx context.Context) (any, error) {
+	p.steps = append(p.steps, step{Action: "create_dhcp_role", Detail: binding, Apply: func(ctx context.Context) (any, error) {
 		return binding.create(ctx, api, network.ID, o.writeOptions()...)
 	}})
 	p.targets = []deploymentTarget{selected}
@@ -94,7 +96,7 @@ func (b poolRoleBinding) describe() string {
 	if name != "" {
 		name += " "
 	}
-	return fmt.Sprintf("%s · BDDS %s · 接口 %sID %d", b.RoleType, b.label(), name, b.Interfaces[0].ID)
+	return fmt.Sprintf("%s · BDDS %s · 接口 %sID %d", b.RoleType, targetLabel(b.deploymentTarget), name, b.Interfaces[0].ID)
 }
 
 type createdPoolRole struct {
@@ -118,9 +120,9 @@ func (b poolRoleBinding) create(ctx context.Context, api *session, networkID int
 		if err == nil {
 			err = errors.New("已有生效的 DHCP 角色")
 		}
-		return nil, writeVerificationError{
-			beforeWrite: true,
-			error:       fmt.Errorf("网段 %s 的 DHCP 角色未提交，请重新预览（--dry-run）：%w", b.NetworkCIDR, err),
+		return nil, workflow.VerificationError{
+			BeforeWrite: true,
+			Err:         fmt.Errorf("网段 %s 的 DHCP 角色未提交，请重新预览（--dry-run）：%w", b.NetworkCIDR, err),
 		}
 	}
 	// Keep the HAL owner and interface fields that the typed Role projection omits.
@@ -134,7 +136,7 @@ func (b poolRoleBinding) create(ctx context.Context, api *session, networkID int
 		return role.Role, fmt.Errorf("BAM 返回的角色 ID %d 与网段 ID %d 或 DHCP 主角色不符，请核对该角色", role.ID, networkID)
 	}
 	if err := b.checkInterfaces(ctx, api, role); err != nil {
-		return role.Role, writeVerificationError{error: fmt.Errorf("BAM 已返回 DHCP 角色 ID %d，核对接口 ID %d 失败：%w", role.ID, b.Interfaces[0].ID, err)}
+		return role.Role, workflow.VerificationError{Err: fmt.Errorf("BAM 已返回 DHCP 角色 ID %d，核对接口 ID %d 失败：%w", role.ID, b.Interfaces[0].ID, err)}
 	}
 	return role.Role, nil
 }
@@ -167,7 +169,7 @@ func (b poolRoleBinding) checkBoundInterface(refs []dhcpInterfaceRef, configurat
 		ref.DeploymentRoleInterfaceType != "" && ref.DeploymentRoleInterfaceType != "PRIMARY" ||
 		ref.Server.ID != 0 && ref.Server.ID != b.ServerID ||
 		ref.Configuration.ID != 0 && ref.Configuration.ID != configurationID {
-		return fmt.Errorf("BAM 返回的接口与所选 BDDS %s 的主接口不符", b.label())
+		return fmt.Errorf("BAM 返回的接口与所选 BDDS %s 的主接口不符", targetLabel(b.deploymentTarget))
 	}
 	return nil
 }

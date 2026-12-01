@@ -52,7 +52,7 @@ bam deploy dhcp --network 192.0.2.0/24 --dry-run
 
 YAML 清单中使用 `addresses` 或 `cname` 的记录任务采用相同的预览格式。若前项也计划修改同一视图中的同名记录，后项会标出相关任务号。各项预览依据当时读取的 BAM 配置，实际执行时逐项重新读取。
 
-脚本可用 `bam dns lookup <域名...> --json --quiet` 获取固定的逐域名、逐视图结果数组。
+脚本可用 `bam dns lookup <域名...> --json --quiet` 从 `.result` 读取逐域名、逐视图结果数组。
 
 ## 批量操作
 
@@ -86,7 +86,11 @@ tasks:
 - `flush` 仅刷新指定域名。省略 `--server` 或清单中的 `servers` 时使用配置中的服务器。程序核对主机密钥和 HA 状态，在符合条件的服务器上执行 `rndc flushname`。`--dry-run` 只做预检。单台服务器的超时可通过 `--host-timeout` 调整。用 `ssh.host_names` 为连接 IP 或 IP:端口标注设备名称，进度和结果会同时显示名称与连接地址。
 - 批量 JSON 为任务数组，每项包含域名、操作、状态和适用的变更步骤或服务器结果。中断后尚未执行的任务标记为 `not_started`。
 
-脚本使用 `--json --quiet` 获取单个 JSON 结果。退出码 `0` 表示命令完成，`1` 表示失败或结果未确认，`2` 表示参数或配置错误，`130` 表示操作中断。
+脚本使用 `--json --quiet` 获取带 `schema`、`generated` 和 `result` 的 JSON 文档，例如 `bam dns lookup` 的模式为 `bam.dns.lookup.v1`。`--format json` 与 `--json` 等价，`--format text` 使用原有中文报告。`--quiet` 隐藏执行进度和交互提示。
+
+迁移脚本时，读取旧裸数组的 `jq '.[]'` 改为 `jq '.result[]'`，读取旧裸对象字段的 `jq '.state'` 改为 `jq '.result.state'`。根命令单域查询选中单个视图时，`.result` 仍为原始逐记录数组。`bam dns lookup` 和视图组查询返回逐域名、逐视图结果。
+
+退出码 `0` 表示命令完成，`1` 表示失败或结果未确认，`2` 表示参数或配置错误，`130` 表示操作中断。失败或中断时，若已取得部分结果，仍可从 `.result` 读取已完成和未完成的记录。
 
 ## 构建与验收
 

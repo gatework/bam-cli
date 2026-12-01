@@ -11,6 +11,9 @@ import (
 
 	"github.com/spf13/cobra"
 
+	ncli "github.com/gatework/netops/cli"
+	"github.com/gatework/netops/term"
+
 	"github.com/gatework/bam"
 	"github.com/gatework/bam-cli/internal/config"
 	"github.com/gatework/bam/deployment"
@@ -25,6 +28,7 @@ type usageError struct{ error }
 func invalid(message string) error { return usageError{errors.New(message)} }
 
 type options struct {
+	parallelViews                               bool
 	scope                                       dnsScope
 	preview                                     changePreview
 	forwardOutput                               *forwardOutput
@@ -37,7 +41,7 @@ type options struct {
 	comment                                     string
 	capture                                     func(any)
 	batchPassword                               *secret.Secret
-	detail, clientMatches                       bool
+	detail, clientMatches, recordLookupJSON     bool
 }
 
 type commandFunc func(*cobra.Command, []string) error
@@ -55,14 +59,14 @@ func Run(ctx context.Context, args []string, out, stderr io.Writer) int {
 			_, _ = fmt.Fprintln(stderr, "bam：", message)
 		}
 		if errors.Is(ctx.Err(), context.Canceled) || errors.Is(err, context.Canceled) {
-			return 130
+			return term.ExitInterrupted
 		}
 		if _, ok := errors.AsType[usageError](err); ok {
-			return 2
+			return term.ExitUsage
 		}
-		return 1
+		return term.ExitError
 	}
-	return 0
+	return term.ExitOK
 }
 
 func newRoot(opts *options) *cobra.Command {
@@ -75,6 +79,9 @@ func newRoot(opts *options) *cobra.Command {
 		Version: version, SilenceUsage: true, SilenceErrors: true,
 	}
 	root.PersistentPreRunE = func(cmd *cobra.Command, _ []string) error {
+		if err := ncli.ValidateFormat(cmd); err != nil {
+			return usageError{err}
+		}
 		if err := cmd.ValidateRequiredFlags(); err != nil {
 			return usageError{err}
 		}
@@ -88,6 +95,7 @@ func newRoot(opts *options) *cobra.Command {
 	flags := root.PersistentFlags()
 	flags.StringVar(&opts.path, "config", "", "指定配置文件")
 	flags.BoolVar(&opts.json, "json", false, "输出单个 JSON 结果，供脚本解析")
+	ncli.FormatFlags(flags)
 	flags.BoolVar(&opts.quiet, "quiet", false, "隐藏执行进度和交互提示")
 	root.AddCommand(configCommands(opts), dnsCommands(opts), ipamCommands(opts), dhcpCommands(opts), deployCommands(opts), flushCommand(opts), forwardCommand(opts), batchCommand(opts), ipLookupCommand(opts, "ip"))
 	root.AddCommand(ipAssignCommand(opts), poolCommand(opts), bddsCommand(opts))
@@ -152,40 +160,42 @@ func emit(cmd *cobra.Command, opts *options, item any) error {
 		return nil
 	}
 	out := cmd.OutOrStdout()
-	enc := json.NewEncoder(out)
-	if !opts.json {
-		switch result := item.(type) {
-		case addressLookup:
-			return writeAddressLookup(out, result)
-		case []bddsServerRow:
-			return writeBDDS(out, result, opts.detail)
-		case []ipam.Address:
-			return writeAddresses(out, result)
-		case ipam.Network:
-			return writeNetworks(out, []ipam.Network{result})
-		case []ipam.Network:
-			return writeNetworks(out, result)
-		case poolStatus:
-			return writePoolStatus(out, result)
-		case dhcp.Range:
-			return writeRanges(out, []dhcp.Range{result})
-		case []dhcp.Range:
-			return writeRanges(out, result)
-		case changeResult:
-			if result.preview != nil {
-				return opts.writePreview(out, result)
-			}
-			if opts.poolOutput != nil {
-				return opts.poolOutput.writeResult(out, result, opts.detail, opts.noDeploy)
-			}
-			return writeChangeReport(out, result)
-		case []deploymentResult:
-			return writeDeployments(out, result)
-		case deployment.Task:
-			return writeDeploymentTask(out, result)
-		}
-		enc.SetIndent("", "  ")
+	if opts.json {
+		return ncli.WriteCommandResult(cmd, item, nil)
 	}
+
+	switch result := item.(type) {
+	case addressLookup:
+		return writeAddressLookup(out, result)
+	case []bddsServerRow:
+		return writeBDDS(out, result, opts.detail)
+	case []ipam.Address:
+		return writeAddresses(out, result)
+	case ipam.Network:
+		return writeNetworks(out, []ipam.Network{result})
+	case []ipam.Network:
+		return writeNetworks(out, result)
+	case poolStatus:
+		return writePoolStatus(out, result)
+	case dhcp.Range:
+		return writeRanges(out, []dhcp.Range{result})
+	case []dhcp.Range:
+		return writeRanges(out, result)
+	case changeResult:
+		if result.preview != nil {
+			return opts.writePreview(out, result)
+		}
+		if opts.poolOutput != nil {
+			return opts.poolOutput.writeResult(out, result, opts.detail, opts.noDeploy)
+		}
+		return writeChangeReport(out, result)
+	case []deploymentResult:
+		return writeDeployments(out, result)
+	case deployment.Task:
+		return writeDeploymentTask(out, result)
+	}
+	enc := json.NewEncoder(out)
+	enc.SetIndent("", "  ")
 	return enc.Encode(item)
 }
 

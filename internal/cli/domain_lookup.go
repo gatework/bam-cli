@@ -19,6 +19,7 @@ import (
 
 type domainLookup struct {
 	zoneForwarding         bool
+	recordRows             []recordRow
 	Name                   string             `json:"name"`
 	Kind                   string             `json:"configuration,omitempty"`
 	ViewName               string             `json:"view_name,omitempty"`
@@ -62,7 +63,7 @@ type domainRecord struct {
 
 func (o *options) lookupDomains(cmd *cobra.Command, api *session, views []int64, names []string) error {
 	ctx := cmd.Context()
-	results := queryDomainViews(ctx, api, names, views, o.clientMatches || o.json)
+	results := queryDomainViews(ctx, api, names, views)
 	var report strings.Builder
 	var failure error
 	for i, name := range names {
@@ -79,12 +80,15 @@ func (o *options) lookupDomains(cmd *cobra.Command, api *session, views []int64,
 	}
 	failure = errors.Join(failure, ctx.Err())
 	if o.json {
+		if o.recordLookupJSON {
+			return errors.Join(emit(cmd, o, results[0].recordRows), failure)
+		}
 		return errors.Join(emit(cmd, o, results), failure)
 	}
 	return errors.Join(writeReport(cmd.OutOrStdout(), &report), failure)
 }
 
-func queryDomainViews(ctx context.Context, api *session, names []string, views []int64, fullClientMatches bool) []domainLookup {
+func queryDomainViews(ctx context.Context, api *session, names []string, views []int64) []domainLookup {
 	const maxConcurrentViews = 5
 	results := make([]domainLookup, len(names)*len(views))
 	for first := 0; first < len(views); first += maxConcurrentViews {
@@ -97,7 +101,7 @@ func queryDomainViews(ctx context.Context, api *session, names []string, views [
 				var matches []clientMatch
 				var matchErr error
 				if viewErr == nil {
-					matches, matchErr = query.viewClientMatches(ctx, viewID, fullClientMatches)
+					matches, matchErr = query.viewClientMatches(ctx, viewID)
 				}
 				for n, name := range names {
 					row := domainLookup{Name: name}
@@ -324,7 +328,7 @@ func (api *session) readDomain(ctx context.Context, zone dns.Zone, name string, 
 
 func (api *session) readDomainRecords(ctx context.Context, zone dns.Zone, name string, rows []recordRow, forwarding forwardingSummary, err error) (domainLookup, error) {
 	result := domainLookup{
-		Name: name, zoneForwarding: forwarding.configured, Kind: domainKind(forwarding, api.settings.DNS.ForwarderGroups, len(rows) > 0, err),
+		Name: name, zoneForwarding: forwarding.configured, recordRows: rows, Kind: domainKind(forwarding, api.settings.DNS.ForwarderGroups, len(rows) > 0, err),
 		ViewID: zone.View.ID, Zone: zone.AbsoluteName, ZoneID: zone.ID, Forwarders: forwarding.addresses,
 	}
 	if err != nil {

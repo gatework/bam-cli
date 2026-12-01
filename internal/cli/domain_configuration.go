@@ -31,11 +31,9 @@ func (api *session) zoneForwarding(ctx context.Context, zone dns.Zone) (forwardi
 	if err != nil {
 		return forwardingSummary{}, err
 	}
-	if !slices.ContainsFunc(roles, func(role dns.Role) bool { return role.RoleType == dns.RoleForwarding }) {
-		return forwardingSummary{}, nil
-	}
-	addresses, err := forwardingTargets(ctx, api.client, roles)
-	return forwardingSummary{configured: true, addresses: addresses}, err
+	return summarizeForwarding(roles, func(role int64, purpose string) ([]netip.Addr, error) {
+		return roleAddresses(ctx, api.client, role, purpose)
+	})
 }
 
 func (f forwardingSummary) label(groups map[string][]netip.Addr) string {
@@ -73,16 +71,16 @@ func domainKind(forwarding forwardingSummary, groups map[string][]netip.Addr, ha
 	}
 }
 
-func forwardingTargets(ctx context.Context, client *bam.Client, roles []dns.Role) ([]netip.Addr, error) {
+func summarizeForwarding(roles []dns.Role, read func(int64, string) ([]netip.Addr, error)) (forwardingSummary, error) {
 	var addresses []netip.Addr
 	implicit := false
 	for _, role := range roles {
 		if role.RoleType != dns.RoleForwarding {
 			continue
 		}
-		explicit, err := roleAddresses(ctx, client, role.ID, "TARGET")
+		explicit, err := read(role.ID, "TARGET")
 		if err != nil {
-			return nil, err
+			return forwardingSummary{configured: true}, err
 		}
 		implicit = implicit || len(explicit) == 0
 		addresses = append(addresses, explicit...)
@@ -92,15 +90,18 @@ func forwardingTargets(ctx context.Context, client *bam.Client, roles []dns.Role
 			if !isAuthoritative(role.RoleType) {
 				continue
 			}
-			upstream, err := roleAddresses(ctx, client, role.ID, "SERVICE")
+			upstream, err := read(role.ID, "SERVICE")
 			if err != nil {
-				return nil, err
+				return forwardingSummary{configured: true}, err
 			}
 			addresses = append(addresses, upstream...)
 		}
 	}
 	slices.SortFunc(addresses, netip.Addr.Compare)
-	return slices.Compact(addresses), nil
+	return forwardingSummary{
+		configured: implicit || len(addresses) > 0,
+		addresses:  slices.Compact(addresses),
+	}, nil
 }
 
 func isAuthoritative(role dns.RoleType) bool {
@@ -109,17 +110,21 @@ func isAuthoritative(role dns.RoleType) bool {
 }
 
 func roleAddresses(ctx context.Context, client *bam.Client, roleID int64, purpose string) ([]netip.Addr, error) {
+	interfaces, err := collect(bam.ChildCollection[roleEndpoint](client, "deploymentRoles", roleID, "interfaces").All(ctx, bam.ListOptions{}))
+	if err != nil {
+		return nil, err
+	}
+	return endpointsForPurpose(interfaces, purpose), nil
+}
+
+func endpointsForPurpose(interfaces []roleEndpoint, purpose string) []netip.Addr {
 	var addresses []netip.Addr
-	interfaces := bam.ChildCollection[roleEndpoint](client, "deploymentRoles", roleID, "interfaces")
-	for item, err := range interfaces.All(ctx, bam.ListOptions{}) {
-		if err != nil {
-			return nil, err
-		}
+	for _, item := range interfaces {
 		if item.Role == purpose || item.Role == "" && purpose == "SERVICE" {
 			addresses = append(addresses, item.addresses()...)
 		}
 	}
-	return addresses, nil
+	return addresses
 }
 
 func (r roleEndpoint) addresses() []netip.Addr {

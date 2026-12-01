@@ -152,7 +152,7 @@ func (o *options) existingReservation(cmd *cobra.Command, api *session, reservat
 			}
 			changes.MAC = bam.Set(ipam.MACReference{Address: mac})
 		}
-		return o.applyDHCP(cmd, api, scope, step{Action: "update_reservation", ObjectID: item.ID, apply: func(ctx context.Context) (any, error) {
+		return o.applyDHCP(cmd, api, scope, step{Action: "update_reservation", ObjectID: item.ID, Apply: func(ctx context.Context) (any, error) {
 			return reservations.Update(ctx, item.ID, changes, o.writeOptions()...)
 		}})
 	}
@@ -197,7 +197,7 @@ func (o *options) addReservation(cmd *cobra.Command, api *session, reservations 
 		}
 	}
 	spec := dhcp.ReservationSpec{Name: input.name, Address: ip, MAC: ipam.MACReference{Address: mac}}
-	return o.applyDHCP(cmd, api, networkScope(network), step{Action: "create_reservation", Detail: ip, apply: func(ctx context.Context) (any, error) {
+	return o.applyDHCP(cmd, api, networkScope(network), step{Action: "create_reservation", Detail: ip, Apply: func(ctx context.Context) (any, error) {
 		return reservations.Create(ctx, spec, o.writeOptions()...)
 	}})
 }
@@ -240,7 +240,7 @@ func (o *options) showExistingBinding(cmd *cobra.Command, network ipam.Network, 
 func (o *options) planFixedBinding(cmd *cobra.Command, api *session, scope dhcpScope, item ipam.Address, mac ipam.MAC) error {
 	ip := item.Address
 	changes := ipam.AddressChanges{State: bam.Set(ipam.StateDHCPReserved), MACAddress: bam.Set(ipam.MACReference{Address: mac})}
-	return o.applyDHCP(cmd, api, scope, step{Action: "fix_reservation", ObjectID: item.ID, Detail: ip, apply: func(ctx context.Context) (any, error) {
+	return o.applyDHCP(cmd, api, scope, step{Action: "fix_reservation", ObjectID: item.ID, Detail: ip, Apply: func(ctx context.Context) (any, error) {
 		result, err := ipam.New(api.client).GlobalAddresses().Update(ctx, item.ID, changes, o.writeOptions()...)
 		if err == nil && (result.ID != item.ID || result.Address != ip || result.State != ipam.StateDHCPReserved || result.MACAddress == nil || result.MACAddress.Address != mac) {
 			err = errors.New("BAM 返回的地址 ID、MAC 或固定绑定状态与预期不符")

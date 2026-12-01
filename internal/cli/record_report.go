@@ -28,19 +28,17 @@ func matchRecords(items []dns.Record, owner string) []recordRow {
 
 func (o *options) listRecords(cmd *cobra.Command, api *session, zone dns.Zone, items []dns.Record, owner string) error {
 	rows := matchRecords(items, owner)
+	if owner != "" {
+		result, err := api.readDomain(cmd.Context(), zone, owner, rows)
+		if o.json {
+			return errors.Join(emit(cmd, o, rows), err)
+		}
+		return errors.Join(o.writeDomainReport(cmd, result), err)
+	}
 	if o.json {
 		return emit(cmd, o, rows)
 	}
 	var report strings.Builder
-	if owner != "" {
-		result, err := api.readDomain(cmd.Context(), zone, owner, rows)
-		if o.detail {
-			o.appendDomainViews(&report, []domainLookup{result})
-		} else {
-			result.appendReport(&report, false)
-		}
-		return errors.Join(writeReport(cmd.OutOrStdout(), &report), err)
-	}
 	fmt.Fprintf(&report, "DNS 区域  %s（视图 %d）\n", consoleText(zone.AbsoluteName), zone.View.ID)
 	if len(rows) == 0 {
 		report.WriteString("此区域暂无 DNS 记录。\n")
@@ -49,6 +47,16 @@ func (o *options) listRecords(cmd *cobra.Command, api *session, zone dns.Zone, i
 		value, kind := recordValue(row.Record)
 		fmt.Fprintf(&report, "  %s  %s  %s\n", consoleText(row.AbsoluteName), kind, value)
 		appendRecordMetadata(&report, row.ID, row.TTL)
+	}
+	return writeReport(cmd.OutOrStdout(), &report)
+}
+
+func (o *options) writeDomainReport(cmd *cobra.Command, result domainLookup) error {
+	var report strings.Builder
+	if o.detail {
+		o.appendDomainViews(&report, []domainLookup{result})
+	} else {
+		result.appendReport(&report, false)
 	}
 	return writeReport(cmd.OutOrStdout(), &report)
 }

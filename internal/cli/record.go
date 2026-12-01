@@ -108,29 +108,21 @@ func configureLookup(root *cobra.Command, o *options) {
 		if len(args) == 0 {
 			return cmd.Help()
 		}
-		if len(args) > 1 {
-			if err := validateLookupNames(args); err != nil {
-				return err
+		if len(args) == 1 {
+			if ip, err := netip.ParseAddr(args[0]); err == nil && ip.Is4() {
+				if cmd.Flags().Changed("view") || cmd.Flags().Changed("view-group") || o.clientMatches {
+					return invalid("--view、--view-group 和 --client-matches 仅用于 DNS 域名查询")
+				}
+				return o.operation(o.getIPAddress)(cmd, args)
 			}
-			return o.dnsOperation(productionViews, func(cmd *cobra.Command, args []string, api *session, views selectedViews) error {
-				return o.lookupDomains(cmd, api, views.ids, args)
-			})(cmd, args)
 		}
-		if ip, err := netip.ParseAddr(args[0]); err == nil && ip.Is4() {
-			if cmd.Flags().Changed("view") || cmd.Flags().Changed("view-group") || o.clientMatches {
-				return invalid("--view、--view-group 和 --client-matches 仅用于 DNS 域名查询")
-			}
-			return o.operation(o.getIPAddress)(cmd, args)
-		}
-		var input recordInput
-		if err := input.selectRecords(args); err != nil {
+		if err := validateLookupNames(args); err != nil {
 			return err
 		}
 		return o.dnsOperation(productionViews, func(cmd *cobra.Command, args []string, api *session, views selectedViews) error {
-			if views.grouped || !o.json || o.clientMatches {
-				return o.lookupDomains(cmd, api, views.ids, args)
-			}
-			return o.runRecordAction(cmd, api, views.ids[0], "list", args, input)
+			report := *o
+			report.recordLookupJSON = len(args) == 1 && !views.grouped && !o.clientMatches
+			return report.lookupDomains(cmd, api, views.ids, args)
 		})(cmd, args)
 	}
 }
@@ -236,7 +228,7 @@ func (o *options) recordAction(cmd *cobra.Command, api *session, zone dns.Zone, 
 		if err != nil {
 			return err
 		}
-		return o.applyDNS(cmd, api, step{Action: "update_record", ViewID: zone.View.ID, ObjectID: id, apply: func(ctx context.Context) (any, error) {
+		return o.applyDNS(cmd, api, step{Action: "update_record", ViewID: zone.View.ID, ObjectID: id, Apply: func(ctx context.Context) (any, error) {
 			_, err := records.Update(ctx, id, changes, o.writeOptions()...)
 			if err != nil {
 				return nil, err
@@ -271,7 +263,7 @@ func (o *options) addRecord(cmd *cobra.Command, api *session, zone dns.Zone, own
 	if apex {
 		options = append(options, dns.WithSameNameAsZone(true))
 	}
-	return o.applyDNS(cmd, api, step{Action: "create_record", ViewID: zone.View.ID, Detail: spec, apply: func(ctx context.Context) (any, error) {
+	return o.applyDNS(cmd, api, step{Action: "create_record", ViewID: zone.View.ID, Detail: spec, Apply: func(ctx context.Context) (any, error) {
 		record, err := dns.New(api.client).Records(zone.ID).Create(ctx, spec, options...)
 		return map[string]any{"id": record.ID}, err
 	}})

@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
 
 	"github.com/gatework/bam"
+	"github.com/gatework/bam-cli/internal/workflow"
 	"github.com/gatework/bam/dns"
 )
 
@@ -74,17 +76,26 @@ func (p preset) get(cmd *cobra.Command, o *options, api *session, raw string) er
 	if err != nil {
 		return err
 	}
-	if !o.json {
-		return p.getReadable(cmd, o, api, name, views)
-	}
-	client := dns.New(api.client)
 	report := make([]map[string]any, 0, len(views))
 	var failure error
 	for _, view := range views {
 		row := map[string]any{"view_id": view}
 		zone, err := lookupZone(ctx, api.client, view, name)
 		if err == nil {
-			err = p.readZone(ctx, api, client, zone, row)
+			var receipt presetReceipt
+			receipt, err = p.readZone(ctx, api, zone, name)
+			row["zone"] = zone
+			if receipt.rolesRead {
+				row["roles"] = receipt.roles
+			}
+			if err == nil && p.forward {
+				row["profile"] = api.classifyForward(receipt.roles)
+			} else if err == nil {
+				row["records"] = receipt.records
+			}
+			if !o.json {
+				err = errors.Join(p.writeView(cmd, o, api, zone, receipt, err), err)
+			}
 		}
 		if err != nil {
 			row["state"] = "failed"
@@ -95,37 +106,68 @@ func (p preset) get(cmd *cobra.Command, o *options, api *session, raw string) er
 		}
 		report = append(report, row)
 	}
-	return errors.Join(emit(cmd, o, report), failure)
+	if o.json {
+		return errors.Join(emit(cmd, o, report), failure)
+	}
+	return failure
 }
 
-func (p preset) readZone(ctx context.Context, api *session, client *dns.Client, zone dns.Zone, row map[string]any) error {
-	row["zone"] = zone
-	roles, err := zoneRoles(ctx, api.client, zone.ID)
+type presetReceipt struct {
+	roles      []zoneRole
+	records    []bam.Document
+	forwarding forwardingSummary
+	domain     *domainLookup
+	rolesRead  bool
+}
+
+func (p preset) readZone(ctx context.Context, api *session, zone dns.Zone, name string) (presetReceipt, error) {
+	var receipt presetReceipt
+	roles, err := dnsRoles(ctx, api.client, "zones", zone.ID)
 	if err != nil {
-		return err
+		return receipt, err
 	}
-	row["roles"] = roles
-	if p.forward {
-		row["profile"] = api.classifyForward(roles)
-		return nil
-	}
-	records := client.Records(zone.ID)
-	var data []bam.Document
-	for item, err := range records.All(ctx, bam.ListOptions{}) {
+	endpoints := make(map[int64][]roleEndpoint, len(roles))
+	for _, role := range roles {
+		interfaces, err := collect(bam.ChildCollection[roleEndpoint](api.client, "deploymentRoles", role.ID, "interfaces").All(ctx, bam.ListOptions{}))
 		if err != nil {
-			return err
+			return receipt, err
 		}
-		if !sameName(item.AbsoluteName, zone.AbsoluteName) {
-			continue
+		endpoints[role.ID] = interfaces
+		refs := make([]dns.RoleInterface, len(interfaces))
+		for i := range interfaces {
+			refs[i] = interfaces[i].RoleInterface
 		}
+		receipt.roles = append(receipt.roles, zoneRole{ID: role.ID, Type: role.RoleType, Interfaces: refs})
+	}
+	receipt.rolesRead = true
+	receipt.forwarding, err = summarizeForwarding(roles, func(id int64, purpose string) ([]netip.Addr, error) {
+		return endpointsForPurpose(endpoints[id], purpose), nil
+	})
+	if err != nil {
+		return receipt, err
+	}
+	if p.forward {
+		return receipt, nil
+	}
+	records := dns.New(api.client).Records(zone.ID)
+	items, err := collect(records.All(ctx, bam.ListOptions{}))
+	if err != nil {
+		return receipt, err
+	}
+	rows := matchRecords(items, name)
+	domain, err := api.readDomainRecords(ctx, zone, name, rows, receipt.forwarding, nil)
+	receipt.domain = &domain
+	if err != nil {
+		return receipt, err
+	}
+	for _, item := range rows {
 		doc, err := records.Document(ctx, item.ID)
 		if err != nil {
-			return err
+			return receipt, err
 		}
-		data = append(data, doc)
+		receipt.records = append(receipt.records, doc)
 	}
-	row["records"] = data
-	return nil
+	return receipt, nil
 }
 
 func (api *session) classifyForward(roles []zoneRole) string {
@@ -210,41 +252,34 @@ func (p preset) set(cmd *cobra.Command, o *options, api *session, raw string) er
 			return err
 		}
 	}
-	var steps []step
-	if api.forward != nil && p.forward {
-		batches := make([][]step, len(views))
-		err := forwardParallel(ctx, len(views), func(i int) error {
-			changes, err := p.planView(ctx, o, api, dns.New(api.client), views[i], name, forwardRoles, interfaces)
-			batches[i] = changes
-			if err != nil {
-				return fmt.Errorf("视图 %s：%w", api.forward.label(views[i]), err)
-			}
-			return nil
-		})
-		if err != nil {
-			return err
-		}
-		for _, batch := range batches {
-			steps = append(steps, batch...)
-		}
-		return o.applyDNS(cmd, api, steps...)
-	}
-	for i, view := range views {
-		if p.preview != nil {
-			p.record.preview = p.preview.views[i]
-		}
+	o.parallelViews = p.forward
+	client := dns.New(api.client)
+	steps, err := workflow.PreflightViews(ctx, views, api.forward != nil && p.forward, func(i int, view int64) ([]step, error) {
 		desired := forwardRoles
 		if !p.forward {
+			var err error
 			desired, err = p.desiredRoles(ctx, api, view, interfaces)
 			if err != nil {
-				return fmt.Errorf("视图 %d：%w", view, err)
+				return nil, fmt.Errorf("视图 %d：%w", view, err)
 			}
 		}
-		changes, err := p.planView(ctx, o, api, dns.New(api.client), view, name, desired, interfaces)
-		if err != nil {
-			return fmt.Errorf("视图 %d：%w", view, err)
+		scoped := p
+		if p.preview != nil && p.record != nil {
+			record := *p.record
+			record.preview = p.preview.views[i]
+			scoped.record = &record
 		}
-		steps = append(steps, changes...)
+		changes, err := scoped.planView(ctx, o, api, client, view, name, desired, interfaces)
+		if err != nil {
+			if api.forward != nil && p.forward {
+				return nil, fmt.Errorf("视图 %s：%w", api.forward.label(view), err)
+			}
+			return nil, fmt.Errorf("视图 %d：%w", view, err)
+		}
+		return changes, nil
+	})
+	if err != nil {
+		return err
 	}
 	return o.applyDNS(cmd, api, steps...)
 }
@@ -353,7 +388,7 @@ func (p preset) planView(ctx context.Context, o *options, api *session, client *
 			return nil, err
 		}
 		zone = dns.Zone{Name: name, AbsoluteName: name}
-		steps = append(steps, step{Action: "create_zone", Detail: name, apply: func(ctx context.Context) (any, error) {
+		steps = append(steps, step{Action: "create_zone", Detail: name, Apply: func(ctx context.Context) (any, error) {
 			zone, err = parent.Create(ctx, spec, optionsWith(o, dns.WithMultiLabelZoneNames(true))...)
 			if err == nil && (zone.ID <= 0 || zone.View.ID != view || zone.Name == "" || !sameName(zone.AbsoluteName, name)) {
 				err = errors.New("BAM 返回的新建区域名称或视图与预期不符")
@@ -490,12 +525,12 @@ func (p preset) planApex(o *options, api *session, zone *dns.Zone, name string, 
 			return nil, nil
 		}
 		changes := dns.GenericChanges{RData: bam.Set(p.data)}
-		return []step{{Action: "update_apex_record", ObjectID: record.ID, Detail: p.data, apply: func(ctx context.Context) (any, error) {
+		return []step{{Action: "update_apex_record", ObjectID: record.ID, Detail: p.data, Apply: func(ctx context.Context) (any, error) {
 			updated, err := dns.New(api.client).Records(zone.ID).Update(ctx, record.ID, changes, optionsWith(o, dns.WithSameNameAsZone(true))...)
 			return updated.ID, err
 		}}}, nil
 	}
-	return []step{{Action: "create_apex_record", Detail: map[string]string{"type": p.kind, "data": p.data}, apply: func(ctx context.Context) (any, error) {
+	return []step{{Action: "create_apex_record", Detail: map[string]string{"type": p.kind, "data": p.data}, Apply: func(ctx context.Context) (any, error) {
 		record, err := createDNSRecord(ctx, api.client, o, *zone, name, dns.GenericRecordSpec{Name: zone.Name, RecordType: p.kind, RData: p.data})
 		return record.ID, err
 	}}}, nil

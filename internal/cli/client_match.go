@@ -15,11 +15,8 @@ type clientMatch struct {
 	Entries  []string `json:"entries"`
 }
 
-func (q *domainQuery) viewClientMatches(ctx context.Context, viewID int64, full bool) ([]clientMatch, error) {
+func (q *domainQuery) viewClientMatches(ctx context.Context, viewID int64) ([]clientMatch, error) {
 	query := bam.ListOptions{Where: bam.Match("name", "match-clients")}
-	if !full {
-		query.Fields = []string{"id", "type", "name"}
-	}
 	collection := bam.ChildCollection[dns.Option](q.api.client, "views", viewID, "deploymentOptions")
 	options, err := collect(collection.All(ctx, query))
 	if err != nil {
@@ -34,10 +31,8 @@ func (q *domainQuery) viewClientMatches(ctx context.Context, viewID int64, full 
 		if option.ServerScope != nil {
 			match.ServerID = option.ServerScope.ID
 		}
-		if full {
-			if err := option.Value.Decode(&match.Entries); err != nil {
-				return matches, fmt.Errorf("客户端匹配选项 %d 的规则无法读取：%w", option.ID, err)
-			}
+		if err := option.Value.Decode(&match.Entries); err != nil {
+			return matches, fmt.Errorf("客户端匹配选项 %d 的规则无法读取：%w", option.ID, err)
 		}
 		matches = append(matches, match)
 	}

@@ -48,11 +48,24 @@ func TestCacheProcessBoundsPTYAndContinues(t *testing.T) {
 		t.Fatal("first server never reached PTY setup")
 	}
 	var results []struct{ State, Reason string }
-	if err := json.Unmarshal(output, &results); err != nil {
-		t.Fatalf("invalid cache output %q: %v", output, err)
-	}
+	decodeResult(t, output, "bam.dns.cache.flush.v1", &results)
 	if len(results) != 2 || results[0].State != "unconfirmed" || results[0].Reason != "context deadline exceeded" || results[1].State != "flushed" {
 		t.Fatalf("unexpected cache results: %+v", results)
+	}
+}
+
+func decodeResult(t *testing.T, output []byte, schema string, rows any) {
+	t.Helper()
+	var document struct {
+		Schema    string
+		Generated time.Time
+		Result    json.RawMessage
+	}
+	if err := json.Unmarshal(output, &document); err != nil || document.Schema != schema || document.Generated.IsZero() {
+		t.Fatalf("invalid %s document %s: %v", schema, output, err)
+	}
+	if err := json.Unmarshal(document.Result, rows); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -158,9 +171,7 @@ func TestCacheBatchContinuesAfterFlushFailure(t *testing.T) {
 		Name, State string
 		Result      []struct{ State string }
 	}
-	if err := json.Unmarshal(output, &results); err != nil {
-		t.Fatalf("invalid cache batch output %q: %v", output, err)
-	}
+	decodeResult(t, output, "bam.flush.v1", &results)
 	if len(results) != 2 || results[0].Name != "bad.example.test" || results[0].State != "unconfirmed" ||
 		results[1].Name != "app.example.test" || results[1].State != "complete" ||
 		len(results[1].Result) != 1 || results[1].Result[0].State != "flushed" {
@@ -202,9 +213,7 @@ func TestCacheRefreshesKeysOnlyForConfiguredProxy(t *testing.T) {
 		t.Fatalf("mixed result: %v, %s", err, output)
 	}
 	var rows []struct{ State, Reason string }
-	if err := json.Unmarshal(output, &rows); err != nil {
-		t.Fatal(err)
-	}
+	decodeResult(t, output, "bam.flush.v1", &rows)
 	if len(rows) != 2 || rows[0].State != "planned" || rows[1].Reason != "ssh: changed_host_key" {
 		t.Fatalf("unexpected results: %+v", rows)
 	}

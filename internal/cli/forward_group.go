@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/gatework/bam-cli/internal/workflow"
+
 	"github.com/spf13/cobra"
 )
 
@@ -118,7 +120,7 @@ func executeForwardWave(cmd *cobra.Command, o *options, api *session, p preset, 
 		for j := range item.plan.Steps {
 			item.plan.Steps[j].State = "not_started"
 		}
-		for _, steps := range forwardViewSteps(item.plan.Steps) {
+		for _, steps := range workflow.GroupViews(item.plan.Steps) {
 			jobs = append(jobs, job{i, steps})
 		}
 	}
@@ -126,7 +128,7 @@ func executeForwardWave(cmd *cobra.Command, o *options, api *session, p preset, 
 		o.forwardOutput.stage("写入 BAM")
 	}
 	failures := make([]error, len(jobs))
-	err := forwardParallel(cmd.Context(), len(jobs), func(j int) error { failures[j] = applyForwardSteps(cmd.Context(), jobs[j].steps); return nil })
+	err := workflow.RunViews(cmd.Context(), len(jobs), func(j int) error { failures[j] = workflow.ApplySteps(cmd.Context(), jobs[j].steps, nil); return nil })
 	for j, job := range jobs {
 		if failures[j] != nil {
 			row := &items[job.index].row
@@ -143,7 +145,7 @@ func executeForwardWave(cmd *cobra.Command, o *options, api *session, p preset, 
 			item.plan.State = "complete"
 		}
 		if item.row.Error != "" || err != nil && !stepsComplete(item.plan.Steps) {
-			item.plan.State = forwardFailureState(item.plan.Steps)
+			item.plan.State = workflow.FailureState(item.plan.Steps)
 		}
 		item.row.Result = item.plan
 		item.row.State = item.plan.State

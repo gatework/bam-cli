@@ -52,7 +52,7 @@ func TestBatchWaitsForDeploymentBeforeExplicitFlush(t *testing.T) {
 			}
 			connection := commandSession{api: &session{client: client}}
 			defer func() { _ = connection.close(t.Context()) }()
-			cmd := &cobra.Command{}
+			cmd := &cobra.Command{Use: "batch"}
 			cmd.SetContext(t.Context())
 			var out strings.Builder
 			cmd.SetOut(&out)
@@ -82,7 +82,17 @@ func TestBatchWaitsForDeploymentBeforeExplicitFlush(t *testing.T) {
 			if (err != nil) != reject || !slices.Equal(seen, want) {
 				t.Fatalf("events = %v, want %v; error = %v; result = %s", seen, want, err, &out)
 			}
-			if reject && (!strings.Contains(out.String(), "缓存刷新未执行") || !strings.Contains(out.String(), `"deployment_blocked":true`)) {
+			var document struct {
+				Schema string
+				Result []struct {
+					Error  string
+					Result changeResult
+				}
+			}
+			if err := json.Unmarshal([]byte(out.String()), &document); err != nil || document.Schema != "batch.v1" || len(document.Result) != 3 {
+				t.Fatalf("invalid result document %s: %v", &out, err)
+			}
+			if reject && (!strings.Contains(document.Result[1].Error, "缓存刷新未执行") || !document.Result[2].Result.DeploymentBlocked) {
 				t.Fatalf("missing blocked results: %s", &out)
 			}
 		})

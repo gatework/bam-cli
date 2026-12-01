@@ -2,6 +2,7 @@ package cli_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
@@ -41,7 +42,23 @@ func mockBAM(t *testing.T, handler http.HandlerFunc) (string, string) {
 
 func invoke(t *testing.T, path string, args ...string) (int, string, string) {
 	t.Helper()
-	return invokeHuman(t, path, append([]string{"--json"}, args...)...)
+	code, output, stderr := invokeHuman(t, path, append([]string{"--json"}, args...)...)
+	if strings.TrimSpace(output) == "" {
+		return code, output, stderr
+	}
+	var document struct {
+		Schema    string
+		Generated time.Time
+		Result    json.RawMessage
+	}
+	if err := json.Unmarshal([]byte(output), &document); err != nil || !strings.HasPrefix(document.Schema, "bam.") || !strings.HasSuffix(document.Schema, ".v1") || document.Generated.IsZero() || document.Result == nil {
+		t.Fatalf("invalid BAM result document %s: %v", output, err)
+	}
+	var result bytes.Buffer
+	if err := json.Compact(&result, document.Result); err != nil {
+		t.Fatal(err)
+	}
+	return code, result.String(), stderr
 }
 
 func invokeHuman(t *testing.T, path string, args ...string) (int, string, string) {
@@ -482,6 +499,8 @@ func TestForwardLookupDistinguishesLocalZoneFromIncompleteLookup(t *testing.T) {
 						return
 					}
 					send(t, w, test.roles)
+				case "GET /api/v2/deploymentRoles/90/interfaces":
+					send(t, w, `{"count":0,"data":[]}`)
 				default:
 					t.Errorf("unexpected request %s %s", r.Method, r.URL)
 					w.WriteHeader(http.StatusNotFound)
@@ -626,12 +645,45 @@ func TestLookupReportsInheritedForwardingOption(t *testing.T) {
 		}
 	}
 
-	code, jsonOut, jsonErr := invoke(t, path, "dns", "lookup", "app.example.test")
-	if code != 0 || !strings.Contains(jsonOut, `"entries":["!192.0.2.1","192.0.2.0/24","OfficeClients"]`) {
-		t.Fatalf("exit %d, JSON %s, stderr %s", code, jsonOut, jsonErr)
+	for _, flags := range [][]string{{"--json", "--quiet=false"}, {"--format", "json", "--quiet"}} {
+		var doc struct {
+			Schema string
+			Result []struct {
+				ClientMatches []struct{ Entries []string } `json:"client_matches"`
+			}
+		}
+		code, out, errs := invokeHuman(t, path, append([]string{"dns", "lookup", "app.example.test"}, flags...)...)
+		err := json.Unmarshal([]byte(out), &doc)
+		if err != nil || code != 0 || errs != "" || doc.Schema != "bam.dns.lookup.v1" || len(doc.Result) != 1 ||
+			len(doc.Result[0].ClientMatches) != 1 || strings.Join(doc.Result[0].ClientMatches[0].Entries, ",") != "!192.0.2.1,192.0.2.0/24,OfficeClients" {
+			t.Fatalf("%v: exit %d, JSON %s, stderr %s, decode %v", flags, code, out, errs, err)
+		}
 	}
-	if projected.Load() != 1 || complete.Load() != 3 {
+	if projected.Load() != 0 || complete.Load() != 5 {
 		t.Fatalf("received %d projected and %d complete rule requests", projected.Load(), complete.Load())
 	}
 
+}
+
+func TestLookupKeepsInterruptedReceiptAcrossFormats(t *testing.T) {
+	for _, format := range []string{"text", "json"} {
+		t.Run(format, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			path, _ := mockBAM(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/api/v2/views/10" {
+					t.Errorf("unexpected request %s %s", r.Method, r.URL)
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				cancel()
+				<-r.Context().Done()
+			})
+			var out, errs bytes.Buffer
+			code := cli.Run(ctx, []string{"--config", path, "--quiet", "--format", format, "dns", "lookup", "app.example.test"}, &out, &errs)
+			if code != 130 || !strings.Contains(out.String(), "app.example.test") || !strings.Contains(out.String(), "操作已取消") {
+				t.Fatalf("exit %d, stdout %q, stderr %q", code, &out, &errs)
+			}
+		})
+	}
 }

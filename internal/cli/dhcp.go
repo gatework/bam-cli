@@ -107,7 +107,7 @@ func (o *options) rangeAction(cmd *cobra.Command, api *session, action string, a
 			}
 			changes.Range = bam.Set(dhcp.Between(interval.Start, interval.End))
 		}
-		return o.applyDHCP(cmd, api, networkScope(network), step{Action: "update_range", ObjectID: id, apply: func(ctx context.Context) (any, error) {
+		return o.applyDHCP(cmd, api, networkScope(network), step{Action: "update_range", ObjectID: id, Apply: func(ctx context.Context) (any, error) {
 			return ranges.Update(ctx, id, changes, o.writeOptions()...)
 		}})
 	}
@@ -172,7 +172,7 @@ func (o *options) addRange(cmd *cobra.Command, api *session, cidr string, input 
 	}
 	spec := dhcp.RangeSpec{Name: input.name, Range: dhcp.Between(interval.Start, interval.End)}
 	network := plan.network
-	plan.steps = append(plan.steps, step{Action: "create_range", Detail: interval.String(), apply: func(ctx context.Context) (any, error) {
+	plan.steps = append(plan.steps, step{Action: "create_range", Detail: interval.String(), Apply: func(ctx context.Context) (any, error) {
 		return client.Ranges(network.ID).Create(ctx, spec, o.writeOptions()...)
 	}})
 	return o.applyDHCP(cmd, api, plan.scope, plan.steps...)

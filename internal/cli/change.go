@@ -3,9 +3,10 @@ package cli
 import (
 	"context"
 	"errors"
-	"fmt"
 	"iter"
 	"slices"
+
+	"github.com/gatework/bam-cli/internal/workflow"
 
 	"github.com/spf13/cobra"
 
@@ -13,16 +14,7 @@ import (
 	"github.com/gatework/bam/deployment"
 )
 
-type step struct {
-	Action     string `json:"action"`
-	ViewID     int64  `json:"view_id,omitempty"`
-	ObjectID   int64  `json:"object_id,omitempty"`
-	State      string `json:"state"`
-	Detail     any    `json:"detail,omitempty"`
-	WorkflowID int64  `json:"workflow_id,omitempty"`
-	Result     any    `json:"result,omitempty"`
-	apply      func(context.Context) (any, error)
-}
+type step = workflow.Step
 
 type changeResult struct {
 	RecheckViews      []int64 `json:"recheck_views,omitempty"`
@@ -115,15 +107,23 @@ func (o *options) executeChange(cmd *cobra.Command, api *session, service deploy
 	for i := range steps {
 		steps[i].State = "not_started"
 	}
-	if o.forwardOutput != nil {
-		o.forwardOutput.stage("写入 BAM")
-		if err := applyForwardViews(ctx, &result); err != nil {
-			return errors.Join(emit(cmd, o, result), err)
+	var err error
+	if o.parallelViews {
+		if o.forwardOutput != nil {
+			o.forwardOutput.stage("写入 BAM")
 		}
+		groups := workflow.GroupViews(steps)
+		err = workflow.RunViews(ctx, len(groups), func(i int) error { return workflow.ApplySteps(ctx, groups[i], nil) })
 	} else {
-		if err := o.applySequential(cmd, &result, fixedBinding); err != nil {
-			return errors.Join(emit(cmd, o, result), err)
-		}
+		err = workflow.ApplySteps(ctx, steps, func(s step) {
+			if !fixedBinding && o.dnsRecord == nil {
+				o.progress(cmd, "正在%s%s", actionLabel(s.Action), stepScope(s))
+			}
+		})
+	}
+	if err != nil {
+		result.State = workflow.FailureState(steps)
+		return errors.Join(emit(cmd, o, result), err)
 	}
 	if !o.noDeploy && !o.deferDeployment {
 		return o.finishDeployment(cmd, api, service, result, fixedBinding)
@@ -145,45 +145,6 @@ func (o *options) finishDeployment(cmd *cobra.Command, api *session, service dep
 		result.State = "submitted"
 	}
 	return deploymentOutcome(emit(cmd, o, result), err, o.json)
-}
-
-func workflowID(err error) int64 {
-	if _, verification := errors.AsType[writeVerificationError](err); verification {
-		return 0
-	}
-	accepted, ok := errors.AsType[*bam.AcceptedError](err)
-	if !ok {
-		return 0
-	}
-	var item bam.Resource
-	if err := accepted.Resource.Decode(&item); err == nil && item.Type == "WorkflowRequest" && item.ID > 0 {
-		return item.ID
-	}
-	return 0
-}
-
-// A role check can fail before the write or after BAM returns the created resource.
-type writeVerificationError struct {
-	error
-	beforeWrite bool
-}
-
-func (e writeVerificationError) Unwrap() error { return e.error }
-
-func operationState(err error) string {
-	if check, ok := errors.AsType[writeVerificationError](err); ok {
-		if check.beforeWrite {
-			return "not_started"
-		}
-		return "unconfirmed"
-	}
-	if _, ok := errors.AsType[*bam.AcceptedError](err); ok {
-		return "pending"
-	}
-	if apiError, ok := errors.AsType[*bam.APIError](err); ok && apiError.StatusCode >= 400 && apiError.StatusCode < 500 {
-		return "rejected"
-	}
-	return "unconfirmed"
 }
 
 func collect[T any](seq iter.Seq2[T, error]) ([]T, error) {
@@ -217,40 +178,9 @@ func identify[T any](items []T, predicate func(T) bool) (T, error) {
 }
 
 func deleteStep(action string, id int64, run func(context.Context) error) step {
-	return step{Action: action, ObjectID: id, apply: func(ctx context.Context) (any, error) { return nil, run(ctx) }}
+	return step{Action: action, ObjectID: id, Apply: func(ctx context.Context) (any, error) { return nil, run(ctx) }}
 }
 
 func optionsWith(o *options, extras ...bam.WriteOption) []bam.WriteOption {
 	return slices.Concat(o.writeOptions(), extras)
-}
-
-func (o *options) applySequential(cmd *cobra.Command, result *changeResult, fixedBinding bool) error {
-	ctx := cmd.Context()
-	steps := result.Steps
-	for i := range steps {
-		if err := ctx.Err(); err != nil {
-			result.State = "not_started"
-			if i > 0 {
-				result.State = "partial"
-			}
-			return err
-		}
-		current := &steps[i]
-		if !fixedBinding && o.dnsRecord == nil {
-			o.progress(cmd, "正在%s%s", actionLabel(current.Action), stepScope(*current))
-		}
-		data, err := current.apply(ctx)
-		current.Result = data
-		if err != nil {
-			current.State = operationState(err)
-			current.WorkflowID = workflowID(err)
-			result.State = current.State
-			if i > 0 {
-				result.State = "partial"
-			}
-			return fmt.Errorf("%s失败：%w", actionLabel(current.Action), err)
-		}
-		current.State = "complete"
-	}
-	return nil
 }

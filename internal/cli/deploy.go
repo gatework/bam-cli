@@ -7,8 +7,8 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
-	"sync"
-	"time"
+
+	"github.com/gatework/bam-cli/internal/workflow"
 
 	"github.com/gatework/bam"
 	"github.com/gatework/bam/deployment"
@@ -17,13 +17,10 @@ import (
 	"github.com/gatework/bam/ipam"
 )
 
-type deploymentTarget struct {
-	ServerID   int64  `json:"server_id"`
-	ServerName string `json:"server_name,omitempty"`
-	ServerIP   string `json:"server_ip,omitempty"`
-}
+type deploymentTarget = workflow.Target
+type deploymentResult = workflow.Deployment
 
-func (target deploymentTarget) label() string {
+func targetLabel(target deploymentTarget) string {
 	if target.ServerName != "" {
 		return consoleText(target.ServerName)
 	}
@@ -31,22 +28,6 @@ func (target deploymentTarget) label() string {
 		return target.ServerIP
 	}
 	return fmt.Sprintf("BAM 目标 ID %d", target.ServerID)
-}
-
-func (target deploymentTarget) result(state string) deploymentResult {
-	return deploymentResult{ServerID: target.ServerID, ServerName: target.ServerName, ServerIP: target.ServerIP, State: state}
-}
-
-type deploymentResult struct {
-	ServerID        int64  `json:"server_id"`
-	WorkflowID      int64  `json:"workflow_id,omitempty"`
-	TaskID          int64  `json:"task_id,omitempty"`
-	State           string `json:"state"`
-	Message         string `json:"message,omitempty"`
-	ServerName      string `json:"server_name,omitempty"`
-	ServerIP        string `json:"server_ip,omitempty"`
-	HTTPStatus      int    `json:"http_status,omitempty"`
-	WaitUnconfirmed bool   `json:"wait_unconfirmed,omitempty"`
 }
 
 func (api *session) interfaceByID(ctx context.Context, id int64) (deployment.Interface, error) {
@@ -201,83 +182,7 @@ func (api *session) interfaceDeploymentTargets(ctx context.Context, interfaces [
 }
 
 func (api *session) deploy(ctx context.Context, service deployment.Service, servers []deploymentTarget, wait bool, options []bam.WriteOption) ([]deploymentResult, error) {
-	client := deployment.New(api.client)
-	results, failure := submitDeployments(ctx, client, service, servers, wait, options)
-	if wait {
-		deadline, cancel := context.WithTimeout(ctx, 5*time.Minute)
-		defer cancel()
-		for i, result := range results {
-			if result.TaskID <= 0 {
-				continue
-			}
-			task, err := client.Tasks().Wait(deadline, result.TaskID, deployment.WaitOptions{})
-			if task.State != "" {
-				results[i].State = string(task.State)
-				results[i].Message = task.Message
-			}
-			if err != nil {
-				_, terminal := errors.AsType[*deployment.FailureError](err)
-				results[i].WaitUnconfirmed = !terminal
-				failure = errors.Join(failure, fmt.Errorf("部署任务 %d：%w", result.TaskID, err))
-			}
-		}
-	}
-	return results, failure
-}
-
-func submitDeployments(ctx context.Context, client *deployment.Client, service deployment.Service, servers []deploymentTarget, wait bool, options []bam.WriteOption) ([]deploymentResult, error) {
-	maxConcurrentDeployments := 1
-	if service == deployment.DNS {
-		maxConcurrentDeployments = 5
-	}
-	results := make([]deploymentResult, len(servers))
-	failures := make([]error, len(servers))
-	for first := 0; first < len(servers); first += maxConcurrentDeployments {
-		var workers sync.WaitGroup
-		for i := first; i < min(first+maxConcurrentDeployments, len(servers)); i++ {
-			workers.Go(func() {
-				results[i], failures[i] = submitDeployment(ctx, client, service, servers[i], wait, options)
-			})
-		}
-		workers.Wait()
-	}
-	return results, errors.Join(failures...)
-}
-
-func submitDeployment(ctx context.Context, client *deployment.Client, service deployment.Service, target deploymentTarget, wait bool, options []bam.WriteOption) (deploymentResult, error) {
-	result := target.result("not_started")
-	if err := ctx.Err(); err != nil {
-		return result, err
-	}
-	task, err := client.ForServer(target.ServerID).Full(ctx, service, options...)
-	result.TaskID, result.State, result.Message = task.ID, string(task.State), task.Message
-	if err != nil {
-		result.State = operationState(err)
-		result.WorkflowID = workflowID(err)
-		if apiErr, ok := errors.AsType[*bam.APIError](err); ok {
-			result.HTTPStatus = apiErr.StatusCode
-		}
-		return result, err
-	}
-	err = checkDeploymentSubmission(&result, wait)
-	return result, err
-}
-
-func checkDeploymentSubmission(result *deploymentResult, wait bool) error {
-	if result.TaskID > 0 {
-		switch deployment.State(result.State) { //nolint:exhaustive // Other states require verification.
-		case deployment.StateCompleted, deployment.StateCompletedWithWarnings, deployment.StateQueued,
-			deployment.StatePending, deployment.StateRunning, deployment.StateCancelling:
-			return nil
-		case deployment.StateFailed, deployment.StateCancelled:
-			return fmt.Errorf("部署任务 %d %s", result.TaskID, deploymentState(result.State))
-		}
-		if wait {
-			return nil
-		}
-	}
-	result.State = "unconfirmed"
-	return errors.New("BAM 未返回可确认的部署任务状态")
+	return workflow.Deploy(ctx, deployment.New(api.client), service, servers, wait, options)
 }
 
 func (api *session) checkReferences(ctx context.Context) error {

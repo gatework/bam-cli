@@ -2,10 +2,12 @@ package cli_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gatework/bam-cli/internal/cli"
 )
@@ -56,6 +58,49 @@ func TestInvalidCommandsExitTwo(t *testing.T) {
 		if got := cli.Run(t.Context(), args, &out, &errs); got != 2 {
 			t.Errorf("%v exit %d, stdout %q, stderr %q", args, got, out.String(), errs.String())
 		}
+	}
+}
+
+func TestOutputFormatWithOfflineConfiguration(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	missing := filepath.Join(dir, "missing.yml")
+	for _, tc := range []struct {
+		name    string
+		flags   []string
+		message string
+	}{
+		{"unsupported", []string{"--format", "yaml"}, "不支持的输出格式"},
+		{"conflicting", []string{"--format", "text", "--json"}, "--format 与 --json 冲突"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			code, out, errs := invokeHuman(t, missing, append([]string{"config", "show"}, tc.flags...)...)
+			if code != 2 || out != "" || !strings.Contains(errs, tc.message) || strings.Contains(errs, "文件不存在") {
+				t.Fatalf("exit %d, stdout %q, stderr %q", code, out, errs)
+			}
+		})
+	}
+	path := filepath.Join(dir, "bam.yml")
+	if err := os.WriteFile(path, []byte("bam: {username: operator}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var result string
+	for _, flags := range [][]string{{"--json"}, {"--format", "json"}} {
+		code, out, errs := invokeHuman(t, path, append([]string{"config", "show"}, flags...)...)
+		var doc struct {
+			Schema    string
+			Generated time.Time
+			Result    json.RawMessage
+		}
+		if err := json.Unmarshal([]byte(out), &doc); err != nil || code != 0 || errs != "" ||
+			doc.Schema != "bam.config.show.v1" || doc.Generated.IsZero() || !bytes.Contains(doc.Result, []byte("operator")) {
+			t.Fatalf("%v: exit %d, stdout %q, stderr %q, decode %v", flags, code, out, errs, err)
+		}
+		if result != "" && result != string(doc.Result) {
+			t.Fatalf("%v: result %s, want %s", flags, doc.Result, result)
+		}
+		result = string(doc.Result)
 	}
 }
 

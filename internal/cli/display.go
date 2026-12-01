@@ -8,6 +8,8 @@ import (
 	"io/fs"
 	"strings"
 
+	"github.com/gatework/bam-cli/internal/workflow"
+
 	"github.com/gatework/bam"
 	"github.com/gatework/bam/deployment"
 )
@@ -35,6 +37,8 @@ func displayError(err error) string {
 		return ""
 	case dhcpTargetError:
 		return cause.Error()
+	case *workflow.StepError:
+		return fmt.Sprintf("%s失败：%s", actionLabel(cause.Action), displayError(cause.Err))
 	case *bam.APIError:
 		return apiErrorText(cause)
 	case *bam.AcceptedError:

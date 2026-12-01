@@ -3,10 +3,10 @@ module github.com/gatework/bam-cli
 go 1.26.0
 
 require (
-	github.com/gatework/bam v0.4.1
-	github.com/gatework/expect v0.2.0
-	github.com/gatework/net-connector v0.10.3
-	github.com/gatework/netops v0.5.1
+	github.com/gatework/bam v0.4.2-0.20261201134446-49e89d40bd19
+	github.com/gatework/expect v0.5.0
+	github.com/gatework/net-connector v0.15.2-0.20261201134749-c7ec8ec8e739
+	github.com/gatework/netops v0.15.1-0.20261201134447-80725ff5475c
 	github.com/gliderlabs/ssh v0.3.8
 	github.com/miekg/dns v1.1.73
 	github.com/spf13/cobra v1.10.2
@@ -18,13 +18,22 @@ require (
 require (
 	github.com/anmitsu/go-shlex v0.0.0-20200514113438-38f4b401e2be // indirect
 	github.com/caarlos0/env/v11 v11.4.2 // indirect
+	github.com/charmbracelet/x/ansi v0.12.0 // indirect
+	github.com/clipperhouse/displaywidth v0.11.0 // indirect
+	github.com/clipperhouse/uax29/v2 v2.7.0 // indirect
 	github.com/gofrs/flock v0.13.2 // indirect
 	github.com/google/renameio/v2 v2.0.2 // indirect
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
 	github.com/joho/godotenv v1.5.1 // indirect
+	github.com/kr/fs v0.1.0 // indirect
+	github.com/lucasb-eyer/go-colorful v1.4.1 // indirect
+	github.com/mattn/go-runewidth v0.0.31 // indirect
+	github.com/muesli/cancelreader v0.2.2 // indirect
+	github.com/pkg/sftp v1.13.13 // indirect
 	github.com/skeema/knownhosts v1.3.3 // indirect
-	github.com/spf13/pflag v1.0.9 // indirect
-	golang.org/x/net v0.62.0 // indirect
+	github.com/spf13/pflag v1.1.0 // indirect
+	go4.org/netipx v0.0.0-20260823151212-3075585bcbeb // indirect
+	golang.org/x/net v0.63.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/text v0.44.0 // indirect

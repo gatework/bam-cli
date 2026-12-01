@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/gatework/bam-cli/internal/workflow"
+
 	"github.com/spf13/cobra"
 
 	"github.com/gatework/bam"
@@ -86,21 +88,20 @@ func (r recordSet) run(cmd *cobra.Command, o *options, api *session, views []int
 	}
 	ctx := cmd.Context()
 	o.dnsViews = views
-	var steps []step
-	for _, view := range views {
+	steps, err := workflow.PreflightViews(ctx, views, false, func(_ int, view int64) ([]step, error) {
 		verified, err := api.viewByID(ctx, view)
 		if err != nil {
-			return fmt.Errorf("视图 %d：%w", view, err)
+			return nil, fmt.Errorf("视图 %d：%w", view, err)
 		}
 		r.preview = preview.addView(verified)
 		changes, err := r.planView(ctx, api, o, view, name)
 		if err != nil {
-			return fmt.Errorf("视图 %d：%w", view, err)
+			return nil, fmt.Errorf("视图 %d：%w", view, err)
 		}
-		for i := range changes {
-			changes[i].ViewID = view
-		}
-		steps = append(steps, changes...)
+		return changes, nil
+	})
+	if err != nil {
+		return err
 	}
 	return o.applyDNS(cmd, api, steps...)
 }
@@ -374,7 +375,7 @@ func recordWriteOptions(o *options, zone *dns.Zone, name string) []bam.WriteOpti
 }
 
 func createRecordStep(api *session, o *options, zone *dns.Zone, name string, spec dns.RecordSpec) step {
-	return step{Action: "create_record", Detail: spec, apply: func(ctx context.Context) (any, error) {
+	return step{Action: "create_record", Detail: spec, Apply: func(ctx context.Context) (any, error) {
 		return createDNSRecord(ctx, api.client, o, *zone, name, spec)
 	}}
 }
@@ -415,7 +416,7 @@ func verifyCreatedRecord(record dns.Record, name string, err error) (dns.Record,
 }
 
 func updateRecordStep(api *session, o *options, zone *dns.Zone, name string, id int64, detail any, changes dns.RecordChanges) step {
-	return step{Action: "update_record", ObjectID: id, Detail: detail, apply: func(ctx context.Context) (any, error) {
+	return step{Action: "update_record", ObjectID: id, Detail: detail, Apply: func(ctx context.Context) (any, error) {
 		options := recordWriteOptions(o, zone, name)
 		if _, ok := changes.(dns.HostChanges); ok {
 			options = append(options, bam.WriteHeader("x-bcn-auto-create-network", "false"))

@@ -93,7 +93,7 @@ func appendDNSDeploymentSummary(report *strings.Builder, rows []deploymentResult
 			continue
 		case deployment.StatePending, deployment.StateQueued, deployment.StateRunning:
 			target := deploymentTarget{ServerID: row.ServerID, ServerName: row.ServerName, ServerIP: row.ServerIP}
-			tasks = append(tasks, fmt.Sprintf("%s %d", target.label(), row.TaskID))
+			tasks = append(tasks, fmt.Sprintf("%s %d", targetLabel(target), row.TaskID))
 		default:
 			writeDeploymentRow(report, row)
 		}

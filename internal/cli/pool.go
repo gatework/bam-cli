@@ -220,7 +220,7 @@ func planPool(ctx context.Context, api *session, o *options, raw string, input p
 		}
 	}
 	if !newNetwork && gateway.IsValid() && (network.Gateway == nil || gateway != *network.Gateway) {
-		plan.steps = append(plan.steps, step{Action: "update_network", ObjectID: network.ID, Detail: gateway, apply: func(ctx context.Context) (any, error) {
+		plan.steps = append(plan.steps, step{Action: "update_network", ObjectID: network.ID, Detail: gateway, Apply: func(ctx context.Context) (any, error) {
 			return ipam.New(api.client).GlobalNetworks().Update(ctx, network.ID, ipam.NetworkChanges{Gateway: bam.Set(gateway)}, o.writeOptions()...)
 		}})
 	}
@@ -237,7 +237,7 @@ func planPool(ctx context.Context, api *session, o *options, raw string, input p
 		return poolPlan{}, err
 	}
 	plan.steps = append(plan.steps, settings...)
-	if rangeChange.apply != nil {
+	if rangeChange.Apply != nil {
 		plan.steps = append(plan.steps, rangeChange)
 	}
 	return plan, nil
@@ -251,7 +251,7 @@ func (input poolRequest) planRange(api *session, o *options, prefix netip.Prefix
 	if err != nil || !add {
 		return step{}, err
 	}
-	return step{Action: "create_range", Detail: interval.String(), apply: func(ctx context.Context) (any, error) {
+	return step{Action: "create_range", Detail: interval.String(), Apply: func(ctx context.Context) (any, error) {
 		return dhcp.New(api.client).Ranges(network.ID).Create(ctx, dhcp.RangeSpec{Range: dhcp.Between(interval.Start, interval.End)}, o.writeOptions()...)
 	}}, nil
 }
@@ -290,7 +290,7 @@ func (input poolRequest) updateRange(api *session, o *options, prefix netip.Pref
 	if interval == current {
 		return step{}, nil
 	}
-	return step{Action: "update_range", ObjectID: entry.ID, Detail: interval.String(), apply: func(ctx context.Context) (any, error) {
+	return step{Action: "update_range", ObjectID: entry.ID, Detail: interval.String(), Apply: func(ctx context.Context) (any, error) {
 		changes := dhcp.RangeChanges{Range: bam.Set(dhcp.Between(interval.Start, interval.End))}
 		return dhcp.New(api.client).Ranges(network.ID).Update(ctx, entry.ID, changes, o.writeOptions()...)
 	}}, nil
@@ -462,7 +462,7 @@ func poolOptionStep(api *session, o *options, network *ipam.Network, options []d
 	current, err := localPoolOption(options, spec.Code)
 	client := dhcp.New(api.client)
 	if errors.Is(err, bam.ErrNotFound) {
-		return step{Action: "create_dhcp_option", Detail: spec, apply: func(ctx context.Context) (any, error) {
+		return step{Action: "create_dhcp_option", Detail: spec, Apply: func(ctx context.Context) (any, error) {
 			return client.NetworkOptions(network.ID).Create(ctx, spec, o.writeOptions()...)
 		}}, true, nil
 	}
@@ -476,7 +476,7 @@ func poolOptionStep(api *session, o *options, network *ipam.Network, options []d
 	if err := current.Value.Decode(&values); err != nil {
 		return step{}, false, fmt.Errorf("无法读取 DHCP Option %d：%w", spec.Code, err)
 	}
-	return step{Action: "update_dhcp_option", ObjectID: current.ID, Detail: spec, apply: func(ctx context.Context) (any, error) {
+	return step{Action: "update_dhcp_option", ObjectID: current.ID, Detail: spec, Apply: func(ctx context.Context) (any, error) {
 		return client.NetworkOptions(network.ID).Update(ctx, current.ID, dhcp.OptionChanges{Value: bam.Set(spec.Value)}, o.writeOptions()...)
 	}}, !slices.Equal(values, wanted), nil
 }

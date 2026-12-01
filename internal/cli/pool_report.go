@@ -26,7 +26,7 @@ func (p poolReport) writeResult(w io.Writer, result changeResult, detail, noDepl
 		if len(result.Deployments) == 0 && len(p.targets) != 0 {
 			names := make([]string, 0, len(p.targets))
 			for _, target := range p.targets {
-				names = append(names, target.label())
+				names = append(names, targetLabel(target))
 			}
 			fmt.Fprintf(&report, "  负责 BDDS  %s\n", strings.Join(names, "、"))
 		}
@@ -189,7 +189,7 @@ func (p poolReport) appendPoolDeployments(out *strings.Builder, rows []deploymen
 		} else {
 			out.WriteString("  BDDS 部署  ")
 		}
-		row.appendTo(out, p.configPath)
+		appendDeployment(out, row, p.configPath)
 		if len(rows) != 1 || row.TaskID <= 0 || row.WaitUnconfirmed {
 			continue
 		}

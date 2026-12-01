@@ -276,7 +276,7 @@ func (o *options) existingNetwork(cmd *cobra.Command, api *session, client *ipam
 		if spec.Gateway != nil && input.gateway != "" {
 			changes.Gateway = bam.Set(*spec.Gateway)
 		}
-		return o.applyDHCP(cmd, api, networkScope(network), step{Action: "update_network", ObjectID: network.ID, apply: func(ctx context.Context) (any, error) {
+		return o.applyDHCP(cmd, api, networkScope(network), step{Action: "update_network", ObjectID: network.ID, Apply: func(ctx context.Context) (any, error) {
 			return client.GlobalNetworks().Update(ctx, network.ID, changes, o.writeOptions()...)
 		}})
 	}
@@ -323,7 +323,7 @@ func (o *options) planNetwork(ctx context.Context, api *session, prefix netip.Pr
 		return networkPlan{}, err
 	}
 	var network ipam.Network
-	steps = append(steps, step{Action: "create_network", Detail: spec, apply: func(ctx context.Context) (any, error) {
+	steps = append(steps, step{Action: "create_network", Detail: spec, Apply: func(ctx context.Context) (any, error) {
 		result, err := api.createIPv4Network(ctx, block.ID, spec, o.writeOptions()...)
 		if err == nil {
 			network = result
@@ -375,7 +375,7 @@ func (o *options) planBlock(ctx context.Context, api *session, client *ipam.Clie
 	if !errors.Is(err, bam.ErrNotFound) {
 		return nil, nil, err
 	}
-	creation := step{Action: "create_block", Detail: parent, apply: func(ctx context.Context) (any, error) {
+	creation := step{Action: "create_block", Detail: parent, Apply: func(ctx context.Context) (any, error) {
 		result, err := api.createIPv4Block(ctx, ipam.BlockSpec{Range: parent}, o.writeOptions()...)
 		if err == nil {
 			block = result

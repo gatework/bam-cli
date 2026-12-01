@@ -26,10 +26,9 @@ func TestBatchReportsInvalidItemsAndContinues(t *testing.T) {
 	if err := os.WriteFile(list, []byte("tasks:\n  - {action: forward, name: invalid, profile: local}\n  - {action: flush, name: cache.example.test}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	var out, errs bytes.Buffer
-	status := cli.Run(t.Context(), []string{"--config", config, "--json", "batch", list, "--dry-run"}, &out, &errs)
-	if status != 1 || !strings.Contains(out.String(), "cache.example.test") || !strings.Contains(out.String(), "请设置 BAM_SSH_PASSWORD") || !strings.Contains(out.String(), `"state":"invalid"`) {
-		t.Fatalf("exit %d, stdout %q, stderr %q", status, out.String(), errs.String())
+	status, output, stderr := invoke(t, config, "batch", list, "--dry-run")
+	if status != 1 || !strings.Contains(output, "cache.example.test") || !strings.Contains(output, "请设置 BAM_SSH_PASSWORD") || !strings.Contains(output, `"state":"invalid"`) {
+		t.Fatalf("exit %d, stdout %q, stderr %q", status, output, stderr)
 	}
 }
 

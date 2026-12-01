@@ -182,10 +182,10 @@ func deployStatusCommand(executable, configPath string, taskID int64) string {
 }
 
 func writeDeploymentRow(report *strings.Builder, row deploymentResult) {
-	row.appendTo(report, "")
+	appendDeployment(report, row, "")
 }
 
-func (row deploymentResult) appendTo(report *strings.Builder, configPath string) {
+func appendDeployment(report *strings.Builder, row deploymentResult, configPath string) {
 	target := deploymentTarget{ServerID: row.ServerID, ServerName: row.ServerName, ServerIP: row.ServerIP}
 	status := deploymentState(row.State)
 	switch {
@@ -196,7 +196,7 @@ func (row deploymentResult) appendTo(report *strings.Builder, configPath string)
 	case row.State == "unconfirmed":
 		status = "提交结果未确认，请先核对该节点的部署历史"
 	}
-	fmt.Fprintf(report, "%s · %s", target.label(), status)
+	fmt.Fprintf(report, "%s · %s", targetLabel(target), status)
 	if row.TaskID > 0 {
 		fmt.Fprintf(report, " · 任务 %d", row.TaskID)
 		if row.WaitUnconfirmed || row.State == "unconfirmed" {
@@ -220,7 +220,7 @@ func appendDeploymentTargets(report *strings.Builder, targets []deploymentTarget
 	}
 	labels := make([]string, 0, len(targets))
 	for _, target := range targets {
-		labels = append(labels, target.label())
+		labels = append(labels, targetLabel(target))
 	}
 	fmt.Fprintf(report, "拟部署节点  %s\n", strings.Join(labels, "、"))
 }

@@ -34,7 +34,7 @@ func (r recordSet) planAlias(ctx context.Context, api *session, o *options, zone
 	if old == nil {
 		r.preview.alias(nil, dns.RecordTarget{}, r.cname, r.ttl, false)
 		detail := dns.AliasRecordSpec{Name: recordOwner(&zone, name), LinkedRecord: *target, TTL: r.ttl}
-		return append(steps, step{Action: "create_record", Detail: detail, apply: func(ctx context.Context) (any, error) {
+		return append(steps, step{Action: "create_record", Detail: detail, Apply: func(ctx context.Context) (any, error) {
 			spec := detail
 			spec.LinkedRecord = *target
 			return dns.New(api.client).Records(zone.ID).Create(ctx, spec, o.writeOptions()...)
@@ -51,7 +51,7 @@ func (r recordSet) planAlias(ctx context.Context, api *session, o *options, zone
 	if sameTarget && !changeTTL.TTL.IsSet() {
 		return nil, nil
 	}
-	return append(steps, step{Action: "update_record", ObjectID: old.ID, Detail: r.cname, apply: func(ctx context.Context) (any, error) {
+	return append(steps, step{Action: "update_record", ObjectID: old.ID, Detail: r.cname, Apply: func(ctx context.Context) (any, error) {
 		changes := dns.AliasChanges{MetadataChanges: changeTTL}
 		if !sameTarget {
 			changes.LinkedRecord = bam.Set(*target)
@@ -102,7 +102,7 @@ func (r recordSet) aliasTarget(ctx context.Context, api *session, o *options, vi
 	}
 	target := dns.ExternalTarget(r.cname)
 	spec := dns.ExternalHostRecordSpec{Name: r.cname}
-	steps := []step{{Action: "create_external_host", Detail: spec, apply: func(ctx context.Context) (any, error) {
+	steps := []step{{Action: "create_external_host", Detail: spec, Apply: func(ctx context.Context) (any, error) {
 		row, err := client.Records(external.ID).Create(ctx, spec, o.writeOptions()...)
 		if err == nil && row.ID <= 0 {
 			err = errors.New("BAM 未返回外部 Host 的 ID")

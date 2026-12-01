@@ -78,7 +78,7 @@ func deployCommands(o *options) *cobra.Command {
 			if dryRun {
 				rows := make([]deploymentResult, len(targets))
 				for i, target := range targets {
-					rows[i] = target.result("planned")
+					rows[i] = target.Result("planned")
 				}
 				return emit(cmd, o, rows)
 			}
