@@ -23,7 +23,7 @@ bin/bam --config bam.example.yml config check
 将配置示例复制到 `~/.gatework/bam.yml`，按实际环境填写服务器、视图和资源 ID。显式 `--config` 优先于 `BAM_CONFIG` 和默认路径。CA 证书、SSH 密钥和 `known_hosts` 的相对路径从配置文件所在目录解析。
 
 - **BAM REST API。** 设置 `BAM_PASSWORD`、`BAM_API_TOKEN`（REST v2 API 令牌）或 `BAM_BEARER_TOKEN` 中的一项。三项都为空时，读取私有配置中的 `bam.password`。密码和 API 令牌认证都需要 `bam.username`。BAM 使用内部 CA 时，用 `bam.ca_file` 指定 CA 证书，并确保访问地址与服务端证书匹配。 原 Ruby 使用内网 HTTP 时，可显式设置 `bam.url: http://<BAM地址>`。HTTP 会以明文发送认证请求。
-- **BDDS SSH。** 可用 `ssh.identity_file` 指定密钥，密钥口令通过 `BAM_SSH_PASSPHRASE` 传入。也可用 `BAM_SSH_PASSWORD` 或 `ssh.password`，环境变量优先。交互终端在缺少凭据时提示一次并隐藏输入。非交互、`--json` 和 `--quiet` 调用需要预先配置凭据。普通目标的主机密钥须先核验并加入 `known_hosts`。受控代理端点可列入 `ssh.proxy_hosts`，连接时自动登记或更新指纹，写入配置目录下的 `bam-proxy.known_hosts`。此模式信任代理路径提供的主机密钥，dry-run 也会建立 SSH 连接并更新该专用文件。
+- **BDDS SSH。** 可用 `ssh.identity_file` 指定密钥，密钥口令通过 `BAM_SSH_PASSPHRASE` 传入。也可用 `BAM_SSH_PASSWORD` 或 `ssh.password`，环境变量优先。交互终端在缺少凭据时提示一次并隐藏输入。非交互、`--json` 和 `--quiet` 调用需要预先配置凭据。普通目标的主机密钥须先核验并加入 `known_hosts`。受控代理端点可列入 `ssh.proxy_hosts`，连接时自动登记或更新指纹，写入配置目录下的 `bam-proxy.known_hosts`。该文件须与常规 `known_hosts` 分开。配置检查会识别目录别名、已有硬链接和悬空符号链接。尚未创建的文件若位于同一目录，名称须能在忽略大小写时区分。此模式信任代理路径提供的主机密钥，dry-run 也会建立 SSH 连接并更新该专用文件。
 - **配置权限。** 含密码的配置文件应设为 `0600`。`bam config show` 会隐藏两类密码字段。
 
 ## 常用操作

@@ -108,51 +108,55 @@ func Load(ctx context.Context, path string) (Settings, string, error) {
 		if strictPath == "" {
 			strictPath = filepath.Join(home, ".ssh", "known_hosts")
 		}
-		if err := checkKnownHostsPaths(strictPath, settings.SSH.ProxyKnownHosts); err != nil {
-			return Settings{}, path, err
+		same, err := sameFilePath(strictPath, settings.SSH.ProxyKnownHosts)
+		if err != nil {
+			return Settings{}, path, fmt.Errorf("核对 SSH 指纹文件：%w", err)
+		}
+		if same {
+			return Settings{}, path, errors.New("代理指纹文件必须与常规 known_hosts 分开")
 		}
 	}
 	return settings, path, nil
 }
 
-func checkKnownHostsPaths(strict, proxy string) error {
-	strict, err := filepath.Abs(strict)
+// sameFilePath compares existing files by identity. Before creation, compare
+// their nearest existing directories by identity and the remaining components.
+func sameFilePath(first, second string) (bool, error) {
+	left, leftTail, err := existingPrefix(first)
 	if err != nil {
-		return err
+		return false, err
 	}
-	proxy, err = filepath.Abs(proxy)
+	right, rightTail, err := existingPrefix(second)
 	if err != nil {
-		return err
+		return false, err
 	}
-	strictInfo, err := knownHostsInfo(strict)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	proxyInfo, err := knownHostsInfo(proxy)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	// On first use the file may not exist yet, but the directories can already be aliases.
-	if strictInfo == nil && proxyInfo == nil && filepath.Base(strict) == filepath.Base(proxy) {
-		strictInfo, _ = os.Stat(filepath.Dir(strict))
-		proxyInfo, _ = os.Stat(filepath.Dir(proxy))
-	}
-	if strict == proxy || os.SameFile(strictInfo, proxyInfo) {
-		return errors.New("代理指纹文件必须与常规 known_hosts 分开")
-	}
-	return nil
+	// A missing fingerprint filename must also be distinct on filesystems
+	// with case-insensitive lookup. Existing files both have the relative tail ".".
+	return os.SameFile(left, right) && strings.EqualFold(leftTail, rightTail), nil
 }
 
-func knownHostsInfo(path string) (os.FileInfo, error) {
-	info, err := os.Stat(path)
-	if !errors.Is(err, os.ErrNotExist) {
-		return info, err
+func existingPrefix(path string) (os.FileInfo, string, error) {
+	full, err := filepath.Abs(path)
+	if err != nil {
+		return nil, "", err
 	}
-	if _, err := os.Lstat(path); err != nil {
-		return nil, err
+	for prefix := full; ; prefix = filepath.Dir(prefix) {
+		info, err := os.Stat(prefix)
+		if err == nil {
+			tail, err := filepath.Rel(prefix, full)
+			return info, tail, err
+		}
+		if !errors.Is(err, os.ErrNotExist) || prefix == filepath.Dir(prefix) {
+			return nil, "", err
+		}
+		// A missing component can be created later. A dangling link already
+		// chooses a different destination and cannot be treated as missing.
+		if _, linkErr := os.Lstat(prefix); linkErr == nil {
+			return nil, "", fmt.Errorf("指纹路径中存在悬空符号链接 %q", prefix)
+		} else if !errors.Is(linkErr, os.ErrNotExist) {
+			return nil, "", linkErr
+		}
 	}
-	// A dangling link may start pointing into the other store after the first SSH connection.
-	return nil, fmt.Errorf("SSH 指纹文件 %q 指向不存在的文件，无法核对路径", path)
 }
 
 func decode(body []byte) (Settings, error) {
