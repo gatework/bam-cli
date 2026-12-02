@@ -2,6 +2,17 @@
 
 `bam` 是用于运维 BlueCat Address Manager（BAM）和 DNS/DHCP Server（BDDS）的独立 Go 程序。BAM 以 9.6 REST v2 为基线，构建需要 Go 1.26 或以上版本。
 
+从 [GitHub Releases](https://github.com/gatework/bam-cli/releases) 下载对应 macOS 或 Linux、amd64 或 arm64 的压缩包和 `SHA256SUMS`。解压前用 `sha256sum --ignore-missing -c SHA256SUMS`（Linux）或 `shasum -a 256`（macOS，逐项比对）核对文件。压缩包包含 `bam` 和配置示例。
+
+也可以用 Go 安装指定版本。
+
+```sh
+go install github.com/gatework/bam-cli/cmd/bam@v0.1.0
+bam --version
+```
+
+从源码构建并检查示例配置。
+
 ```sh
 make build
 bin/bam --help
