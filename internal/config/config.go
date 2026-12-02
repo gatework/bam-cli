@@ -100,19 +100,47 @@ func Load(ctx context.Context, path string) (Settings, string, error) {
 	}
 	base := filepath.Dir(path)
 	settings.BAM.CAFile = bootstrap.ResolvePath(settings.BAM.CAFile, base, home)
+	settings.SSH.IdentityFile = bootstrap.ResolvePath(settings.SSH.IdentityFile, base, home)
+	settings.SSH.KnownHosts = bootstrap.ResolvePath(settings.SSH.KnownHosts, base, home)
 	if len(settings.SSH.ProxyHosts) > 0 {
 		settings.SSH.ProxyKnownHosts = filepath.Join(base, "bam-proxy.known_hosts")
 		strictPath := settings.SSH.KnownHosts
 		if strictPath == "" {
 			strictPath = filepath.Join(home, ".ssh", "known_hosts")
 		}
-		if strictPath == settings.SSH.ProxyKnownHosts {
+		same, err := sameFilePath(strictPath, settings.SSH.ProxyKnownHosts)
+		if err != nil {
+			return Settings{}, path, fmt.Errorf("核对 SSH 指纹文件：%w", err)
+		}
+		if same {
 			return Settings{}, path, errors.New("代理指纹文件必须与常规 known_hosts 分开")
 		}
 	}
-	settings.SSH.IdentityFile = bootstrap.ResolvePath(settings.SSH.IdentityFile, base, home)
-	settings.SSH.KnownHosts = bootstrap.ResolvePath(settings.SSH.KnownHosts, base, home)
 	return settings, path, nil
+}
+
+// sameFilePath checks the intended paths before creation and existing file aliases.
+func sameFilePath(first, second string) (bool, error) {
+	a, err := filepath.Abs(first)
+	if err != nil {
+		return false, err
+	}
+	b, err := filepath.Abs(second)
+	if err != nil || a == b {
+		return a == b, err
+	}
+	left, err := os.Stat(a)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	right, err := os.Stat(b)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil && os.SameFile(left, right), err
 }
 
 func decode(body []byte) (Settings, error) {

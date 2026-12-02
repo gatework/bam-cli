@@ -355,6 +355,48 @@ func TestRecordListFindsExactOwnerInDefaultView(t *testing.T) {
 
 }
 
+func TestForwardProfileUsesDifferentResolverAndTarget(t *testing.T) {
+	path, endpoint := mockBAM(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/v2/configurations/1":
+			send(t, w, `{"id":1,"type":"Configuration"}`)
+		case "GET /api/v2/views/10":
+			send(t, w, `{"id":10,"type":"View","configuration":{"id":1}}`)
+		case "GET /api/v2/views/10/deploymentRoles":
+			send(t, w, `{"count":1,"data":[{"id":70,"type":"DNSDeploymentRole","roleType":"FORWARDING"}]}`)
+		case "GET /api/v2/deploymentRoles/70/interfaces":
+			send(t, w, `{"count":1,"data":[{"id":101,"type":"NetworkInterface"}]}`)
+		case "GET /api/v2/interfaces/101", "GET /api/v2/interfaces/102":
+			id := filepath.Base(r.URL.Path)
+			send(t, w, `{"id":`+id+`,"type":"NetworkInterface","configuration":{"id":1},"server":{"id":200}}`)
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	for _, target := range []int{101, 102} {
+		body := fmt.Sprintf("bam: {url: %s, configuration_id: 1, ca_file: server.pem}\ndns: {default_view: 10, forward_profiles: {local: {primary: %d}}}\n", endpoint, target)
+		if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+		code, _, errs := invoke(t, path, "config", "check", "--live")
+		if target != 101 {
+			if code != 0 {
+				t.Fatalf("distinct interfaces: exit %d %s", code, errs)
+			}
+			continue
+		}
+		const conflict = "转发目标接口不能与解析接口相同"
+		if code != 2 || !strings.Contains(errs, conflict) {
+			t.Fatalf("config check: exit %d %s", code, errs)
+		}
+		code, _, errs = invoke(t, path, "forward", "fixture.example.test", "--dry-run")
+		if code != 2 || !strings.Contains(errs, conflict) {
+			t.Fatalf("forward: exit %d %s", code, errs)
+		}
+	}
+}
+
 func TestBAMPasswordFromPrivateConfiguration(t *testing.T) {
 	const password = "fixture-bam-password"
 	var logins atomic.Int64

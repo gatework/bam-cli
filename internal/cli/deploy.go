@@ -187,20 +187,18 @@ func (api *session) deploy(ctx context.Context, service deployment.Service, serv
 
 func (api *session) checkReferences(ctx context.Context) error {
 	d := api.settings.DNS
-	if len(d.PrimaryInterfaces) > 0 {
-		resolvers, err := api.resolverInterfaces(ctx)
+	if len(d.PrimaryInterfaces) > 0 || len(d.ForwardProfiles) > 0 {
+		resolvers, err := api.resolverRoleInterfaces(ctx)
 		if err != nil {
 			return err
 		}
 		for _, id := range d.PrimaryInterfaces {
-			if !slices.ContainsFunc(resolvers, func(entry deployment.Interface) bool { return entry.ID == id }) {
+			if !slices.ContainsFunc(resolvers, func(entry dns.RoleInterface) bool { return entry.ID == id }) {
 				return errors.New("所配主接口不在托管的 DNS 解析接口列表中")
 			}
 		}
-	}
-	for _, p := range d.ForwardProfiles {
-		for _, id := range append([]int64{p.Primary}, p.Secondaries...) {
-			if _, err := api.interfaceByID(ctx, id); err != nil {
+		for _, profile := range d.ForwardProfiles {
+			if _, err := api.forwardInterfaces(ctx, profile, resolvers); err != nil {
 				return err
 			}
 		}

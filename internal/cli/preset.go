@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/gatework/bam"
+	"github.com/gatework/bam-cli/internal/config"
 	"github.com/gatework/bam-cli/internal/workflow"
 	"github.com/gatework/bam/dns"
 )
@@ -316,6 +317,18 @@ func (p preset) desiredRoles(ctx context.Context, api *session, view int64, reso
 	if !ok {
 		return nil, invalid("找不到指定的转发方案，请核对 --profile 和配置中的 dns.forward_profiles")
 	}
+	refs, err := api.forwardInterfaces(ctx, profile, resolvers)
+	if err != nil {
+		return nil, err
+	}
+	specs := roleSpecs(refs, profile.Primary, dns.RoleSecondary)
+	for _, ref := range resolvers {
+		specs = append(specs, dns.RoleSpec{RoleType: dns.RoleForwarding, Interfaces: []dns.RoleInterface{ref}})
+	}
+	return specs, nil
+}
+
+func (api *session) forwardInterfaces(ctx context.Context, profile config.ForwardProfile, resolvers []dns.RoleInterface) ([]dns.RoleInterface, error) {
 	refs := make([]dns.RoleInterface, 0, 1+len(profile.Secondaries))
 	for _, id := range append([]int64{profile.Primary}, profile.Secondaries...) {
 		if slices.ContainsFunc(resolvers, func(r dns.RoleInterface) bool { return r.ID == id }) {
@@ -327,11 +340,7 @@ func (p preset) desiredRoles(ctx context.Context, api *session, view int64, reso
 		}
 		refs = append(refs, dns.RoleInterface{ID: id, Type: entry.Type, Role: "SERVICE"})
 	}
-	specs := roleSpecs(refs, profile.Primary, dns.RoleSecondary)
-	for _, ref := range resolvers {
-		specs = append(specs, dns.RoleSpec{RoleType: dns.RoleForwarding, Interfaces: []dns.RoleInterface{ref}})
-	}
-	return specs, nil
+	return refs, nil
 }
 
 func roleSpecs(refs []dns.RoleInterface, primary int64, other dns.RoleType) []dns.RoleSpec {
