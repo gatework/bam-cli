@@ -9,8 +9,8 @@ github.com/clipperhouse/displaywidth v0.11.0/go.mod h1:bkrFNkf81G8HyVqmKGxsPufD3
 github.com/clipperhouse/uax29/v2 v2.7.0 h1:+gs4oBZ2gPfVrKPthwbMzWZDaAFPGYK72F0NJv2v7Vk=
 github.com/clipperhouse/uax29/v2 v2.7.0/go.mod h1:EFJ2TJMRUaplDxHKj1qAEhCtQPW2tJSwu5BF98AuoVM=
 github.com/cpuguy83/go-md2man/v2 v2.0.6/go.mod h1:oOW0eioCTA6cOiMLiUPZOpcVxMig6NIQQ7OS05n1F4g=
-github.com/gatework/bam v0.4.2-0.20261201231005-8b377b21d36f h1:VJtTFVeKAW1MP0GoGV0xSNcWxloHrxbt1m6y7HkiQss=
-github.com/gatework/bam v0.4.2-0.20261201231005-8b377b21d36f/go.mod h1:cQi7D7KHVSp355nGMboutpfiIfJfUL0bdXMyJUYilgg=
+github.com/gatework/bam v0.4.2 h1:Y07oTA8q+RYcJcrT7awXZNtLU5dipUEFHpCIPyeTC0A=
+github.com/gatework/bam v0.4.2/go.mod h1:cQi7D7KHVSp355nGMboutpfiIfJfUL0bdXMyJUYilgg=
 github.com/gatework/expect v0.5.0 h1:I7HyomQhXwG9Dk+Yzq9swFWxdGLFM8VVUQB9PU10Xeo=
 github.com/gatework/expect v0.5.0/go.mod h1:bmoo81yNGuZ5ttlywLx5xUad51hdCRG9RO9Jc1Q7LDU=
 github.com/gatework/net-connector v0.16.2 h1:UpbfUOYoqmrdeH6MzDyApijXaUkK2WTaGRmsTn5W2J8=

@@ -3,7 +3,7 @@ module github.com/gatework/bam-cli
 go 1.26.0
 
 require (
-	github.com/gatework/bam v0.4.2-0.20261201231005-8b377b21d36f
+	github.com/gatework/bam v0.4.2
 	github.com/gatework/expect v0.5.0
 	github.com/gatework/net-connector v0.16.2
 	github.com/gatework/netops v0.17.0
