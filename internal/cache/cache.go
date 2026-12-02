@@ -15,8 +15,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
-	"github.com/gatework/bam-cli/internal/config"
 	"github.com/gatework/expect"
 	"github.com/gatework/net-connector/transport"
 	sshtransport "github.com/gatework/net-connector/transport/ssh"
@@ -27,12 +27,18 @@ import (
 // WorkerArgument selects the internal per-host process entry point.
 const WorkerArgument = "__bam_cache_worker"
 
+const workerInputLimit = 64 << 10
+
 // Request describes one bounded SSH operation.
 type Request struct {
-	Host   string     `json:"host"`
-	Name   string     `json:"name"`
-	SSH    config.SSH `json:"ssh"`
-	DryRun bool       `json:"dry_run"`
+	Host         string        `json:"host"`
+	Name         string        `json:"name"`
+	Username     string        `json:"username"`
+	IdentityFile string        `json:"identity_file,omitempty"`
+	KnownHosts   string        `json:"known_hosts,omitempty"`
+	HostTimeout  time.Duration `json:"host_timeout"`
+	IsProxy      bool          `json:"is_proxy,omitempty"`
+	DryRun       bool          `json:"dry_run"`
 }
 
 // Result records the evidence observed on one cache server.
@@ -77,7 +83,7 @@ func Target(raw string) (transport.Target, error) {
 
 // RunHost isolates SSH setup and command I/O in a deadline-bound child process.
 func RunHost(ctx context.Context, request Request, password secret.Secret) Result {
-	result := Result{Host: request.Host, State: "unconfirmed"}
+	result := Result{Host: request.Host, State: "not_started"}
 	exe, err := os.Executable()
 	if err != nil {
 		result.Reason = "could not resolve the bam executable"
@@ -88,7 +94,7 @@ func RunHost(ctx context.Context, request Request, password secret.Secret) Resul
 		result.Reason = "could not encode worker input"
 		return result
 	}
-	deadline, cancel := context.WithTimeout(ctx, request.SSH.HostTimeout)
+	deadline, cancel := context.WithTimeout(ctx, request.HostTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(deadline, exe, WorkerArgument)
 	cmd.Stdin = bytes.NewReader(input)
@@ -99,121 +105,144 @@ func RunHost(ctx context.Context, request Request, password secret.Secret) Resul
 	}
 	cmd.Env = append(cmd.Env, "BAM_SSH_PASSWORD="+password.Reveal())
 	output, err := cmd.Output()
-	if deadline.Err() != nil {
-		result.Reason = deadline.Err().Error()
+	if cmd.Process == nil {
+		result.Reason = "could not start SSH worker"
+		if deadline.Err() != nil {
+			result.Reason = deadline.Err().Error()
+		}
 		return result
 	}
-	if err != nil {
-		result.Reason = "SSH worker exited before returning a result"
+	return workerResult(request, output, err, deadline.Err())
+}
+
+func workerResult(request Request, output []byte, processErr, contextErr error) Result {
+	// A worker can publish its receipt before cancellation interrupts cleanup.
+	var result Result
+	if json.Unmarshal(output, &result) == nil && result.matches(request) {
 		return result
 	}
-	if err := json.Unmarshal(output, &result); err != nil || result.Host != request.Host || result.State == "" {
-		return Result{Host: request.Host, State: "unconfirmed", Reason: "invalid SSH worker result"}
+	reason := "invalid SSH worker result"
+	switch {
+	case contextErr != nil:
+		reason = contextErr.Error()
+	case processErr != nil:
+		reason = "SSH worker exited before returning a result"
 	}
-	return result
+	return Result{Host: request.Host, State: "unconfirmed", Reason: reason}
+}
+
+func (r Result) matches(request Request) bool {
+	if r.Host == "" || r.Host != request.Host {
+		return false
+	}
+	switch r.State {
+	case "flushed", "planned":
+		eligible := r.HA == "active" || r.HA == "no_resources"
+		return eligible && (r.State == "planned") == request.DryRun && r.Reason == ""
+	case "skipped":
+		return r.Reason == "" && (r.HA == "inactive" || r.HA == "standby" || r.HA == "passive")
+	case "failed", "unconfirmed":
+		return r.Reason != ""
+	default:
+		return false
+	}
 }
 
 // RunWorker executes a single internal request from the parent process.
 func RunWorker(ctx context.Context, in io.Reader, out io.Writer) int {
-	decoder := json.NewDecoder(io.LimitReader(in, 64<<10))
+	input := &io.LimitedReader{R: in, N: workerInputLimit + 1}
+	decoder := json.NewDecoder(input)
 	decoder.DisallowUnknownFields()
 	var request Request
-	if err := decoder.Decode(&request); err != nil || request.SSH.HostTimeout <= 0 {
+	if err := decoder.Decode(&request); err != nil || request.HostTimeout <= 0 {
 		return 2
 	}
-	if err := json.NewEncoder(out).Encode(execute(ctx, request)); err != nil {
+	if _, err := decoder.Token(); !errors.Is(err, io.EOF) || input.N == 0 {
+		return 2
+	}
+	ctx, cancel := context.WithTimeout(ctx, request.HostTimeout)
+	defer cancel()
+	session, reason := openSession(ctx, request)
+	result := Result{Host: request.Host, State: "failed", Reason: reason}
+	if session != nil {
+		defer func() { _ = session.Close() }()
+		result = runSession(ctx, request, session)
+	}
+	if err := json.NewEncoder(out).Encode(result); err != nil {
 		return 1
 	}
 	return 0
 }
 
 // ValidateAuthentication checks local credentials before starting any SSH worker.
-func ValidateAuthentication(settings config.SSH, password secret.Secret) error {
-	_, err := sshAuthentication(settings, password)
-	return err
+func ValidateAuthentication(username, identityFile string, password secret.Secret) error {
+	if username == "" {
+		return errors.New("请在 bam.yml 中设置 ssh.username")
+	}
+	if identityFile == "" && password.Empty() {
+		return errors.New("缺少 SSH 凭据，请设置 BAM_SSH_PASSWORD，或配置 ssh.identity_file 或 ssh.password")
+	}
+	return nil
 }
 
-func sshAuthentication(settings config.SSH, password secret.Secret) (transport.Auth, error) {
-	auth := transport.Auth{
-		Username:     settings.Username,
-		IdentityFile: settings.IdentityFile,
-		Password:     password,
-		Passphrase:   secret.New(os.Getenv("BAM_SSH_PASSPHRASE")),
-	}
-	if auth.Username == "" {
-		return auth, errors.New("请在 bam.yml 中设置 ssh.username")
-	}
-	if auth.IdentityFile == "" && auth.Password.Empty() {
-		return auth, errors.New("缺少 SSH 凭据，请设置 BAM_SSH_PASSWORD，或配置 ssh.identity_file 或 ssh.password")
-	}
-	return auth, nil
-}
-
-func execute(ctx context.Context, r Request) Result {
-	result := Result{Host: r.Host, State: "failed"}
+func openSession(ctx context.Context, r Request) (*expect.Session, string) {
 	target, err := Target(r.Host)
 	if err != nil || !safeName(r.Name) {
-		result.Reason = "invalid host or DNS name"
-		return result
+		return nil, "invalid host or DNS name"
 	}
-	auth, err := sshAuthentication(r.SSH, secret.New(os.Getenv("BAM_SSH_PASSWORD")))
-	if err != nil {
-		result.Reason = err.Error()
-		return result
+	auth := transport.Auth{
+		Username:     r.Username,
+		IdentityFile: r.IdentityFile,
+		Password:     secret.New(os.Getenv("BAM_SSH_PASSWORD")),
+		Passphrase:   secret.New(os.Getenv("BAM_SSH_PASSPHRASE")),
 	}
-	options, err := sshOptions(r.SSH, target)
-	if err != nil {
-		result.Reason = "invalid SSH settings"
-		return result
+	if err := ValidateAuthentication(r.Username, r.IdentityFile, auth.Password); err != nil {
+		return nil, err.Error()
 	}
-	dialer, err := sshtransport.New(options)
+	policy := sshtransport.Strict
+	if r.IsProxy {
+		policy = sshtransport.Replace
+	}
+	dialer, err := sshtransport.New(sshtransport.Options{
+		KnownHosts: r.KnownHosts, HostKeys: policy, Timeout: r.HostTimeout, KeepAlive: -1,
+	})
 	if err != nil {
-		result.Reason = "invalid SSH settings"
-		return result
+		return nil, "invalid SSH settings"
 	}
 	stream, err := dialer.Dial(ctx, target, auth, transport.Window{Width: 256})
 	if err != nil {
-		result.Reason = "SSH connection or authentication failed"
+		reason := "SSH connection or authentication failed"
 		if e, ok := errors.AsType[*failure.Error](err); ok {
-			result.Reason = fmt.Sprintf("ssh: %s", e.Code)
+			reason = fmt.Sprintf("ssh: %s", e.Code)
 			if e.Code == failure.CodeUnreachable && e.Op == "ssh: handshake" {
-				result.Reason = "ssh: handshake_failed"
+				reason = "ssh: handshake_failed"
 			}
 			if e.Code == failure.CodeHostKey {
-				if reason := failure.Reason(err); reason == "unknown_host_key" || reason == "changed_host_key" {
-					result.Reason = "ssh: " + reason
+				if detail := failure.Reason(err); detail == "unknown_host_key" || detail == "changed_host_key" {
+					reason = "ssh: " + detail
 				}
 			}
 		}
-		return result
+		return nil, reason
 	}
-	return runSession(ctx, r, stream)
+	return commandSession(stream)
 }
 
-func sshOptions(settings config.SSH, target transport.Target) (sshtransport.Options, error) {
-	options := sshtransport.Options{KnownHosts: settings.KnownHosts, HostKeys: sshtransport.Strict, Timeout: settings.HostTimeout, KeepAlive: -1}
-	for _, host := range settings.ProxyHosts {
-		proxy, err := Target(host)
-		if err != nil {
-			return options, err
-		}
-		if proxy.Address(22) == target.Address(22) {
-			options.HostKeys = sshtransport.Replace
-			options.KnownHosts = settings.ProxyKnownHosts
-		}
-	}
-	return options, nil
-}
-
-func runSession(ctx context.Context, r Request, stream io.ReadWriteCloser) Result {
-	result := Result{Host: r.Host, State: "failed"}
-	session, err := expect.NewSession(stream, expect.WithBufferLimit(64<<10))
+func commandSession(stream io.ReadWriteCloser) (*expect.Session, string) {
+	session, err := expect.NewSession(stream,
+		expect.WithBufferLimit(64<<10),
+		expect.WithDefaultTimeout(expect.NoTimeout),
+		expect.WithWriteTimeout(expect.NoTimeout),
+	)
 	if err != nil {
 		_ = stream.Close()
-		result.Reason = "could not open Expect session"
-		return result
+		return nil, "could not open Expect session"
 	}
-	defer func() { _ = session.Close() }()
+	return session, ""
+}
+
+func runSession(ctx context.Context, r Request, session *expect.Session) Result {
+	result := Result{Host: r.Host, State: "failed"}
 	output, exit, err := runCommand(ctx, session, "/usr/local/bluecat/diagnoseHA.sh")
 	if err != nil || exit != 0 {
 		result.Reason = "HA check failed or did not return an exit status"
@@ -257,16 +286,16 @@ func safeName(name string) bool {
 	return true
 }
 
-var xha = regexp.MustCompile(`(?i)^\s*(?:[^\s:]+\s+)?xha(?:[ _-]+(?:state|status))?\s*[:=]\s*([^[:space:]]+)\s*$`)
+var xha = regexp.MustCompile(`(?i)^\s*(?:[^\s:]+\s+)?xha(?:[ _-]+(?:state|status))?\s*[:=]`)
 
 func haState(output string) string {
 	state := ""
 	for line := range strings.SplitSeq(output, "\n") {
-		fields := xha.FindStringSubmatch(line)
-		if len(fields) == 0 {
+		field := xha.FindStringIndex(line)
+		if field == nil {
 			continue
 		}
-		match := strings.ToLower(fields[1])
+		match := strings.ToLower(strings.TrimSpace(line[field[1]:]))
 		switch match {
 		case "active", "no_resources", "standby", "inactive", "passive":
 		default:

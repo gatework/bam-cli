@@ -15,6 +15,7 @@ type forwardItem struct {
 	row     domainTaskResult
 	plan    changeResult
 	session *session
+	parent  *forwardItem
 	done    bool
 }
 
@@ -55,6 +56,7 @@ func runForwardGroup(cmd *cobra.Command, o *options, c *commandSession, p preset
 			item.row.Result = item.plan
 		}
 	}
+	linkForwardParents(items)
 	if o.dryRun {
 		markRebuiltParents(items)
 	}
@@ -82,16 +84,39 @@ func runForwardGroup(cmd *cobra.Command, o *options, c *commandSession, p preset
 	return o.emitBatchResults(cmd, rows, ctx.Err())
 }
 
+// Link to the closest ancestor in this batch. Unlisted DNS labels can be skipped.
+func linkForwardParents(items []forwardItem) {
+	byName := make(map[string]*forwardItem, len(items))
+	for i := range items {
+		byName[items[i].task.Name] = &items[i]
+	}
+	for i := range items {
+		name := items[i].task.Name
+		for {
+			_, suffix, ok := strings.Cut(name, ".")
+			if !ok || !strings.Contains(suffix, ".") {
+				break
+			}
+			if parent := byName[suffix]; parent != nil {
+				items[i].parent = parent
+				break
+			}
+			name = suffix
+		}
+	}
+}
+
 // A child must resolve its parent again after the parent's write.
 func forwardWave(items []forwardItem) []int {
 	var wave []int
-	for i, item := range items {
+	for i := range items {
+		item := &items[i]
 		if item.done {
 			continue
 		}
 		ready := true
-		for _, other := range items {
-			if !other.done && strings.HasSuffix(item.task.Name, "."+other.task.Name) {
+		for parent := item.parent; parent != nil; parent = parent.parent {
+			if !parent.done {
 				ready = false
 				break
 			}
@@ -111,7 +136,7 @@ func executeForwardWave(cmd *cobra.Command, o *options, api *session, p preset, 
 	var jobs []job
 	for _, i := range wave {
 		item := &items[i]
-		if err := item.refresh(cmd, o, api, p, items); err != nil {
+		if err := item.refresh(cmd, o, api, p); err != nil {
 			return err
 		}
 		if item.done {
@@ -162,25 +187,16 @@ func stepsComplete(steps []step) bool {
 	return true
 }
 
-func (item *forwardItem) refresh(cmd *cobra.Command, o *options, api *session, p preset, items []forwardItem) error {
-	refresh := item.session != api
-	for _, other := range items {
-		if other.done && strings.HasSuffix(item.task.Name, "."+other.task.Name) {
-			if other.row.Error != "" {
-				item.done = true
-				item.row.Error = "父区域变更未完成"
-				break
-			}
-			refresh = true
+func (item *forwardItem) refresh(cmd *cobra.Command, o *options, api *session, p preset) error {
+	for parent := item.parent; parent != nil; parent = parent.parent {
+		if parent.row.Error != "" {
+			item.done = true
+			item.row.Error = "父区域变更未完成"
+			return nil
 		}
 	}
-	if item.done {
-		return nil
-	}
-	if refresh {
-		if err := item.prepare(cmd, o, api, p); err != nil {
-			return err
-		}
+	if item.parent != nil || item.session != api {
+		return item.prepare(cmd, o, api, p)
 	}
 	return nil
 }
@@ -200,11 +216,9 @@ func markRebuiltParents(items []forwardItem) {
 			continue
 		}
 		affected := map[int64]bool{}
-		for parent, views := range rebuilt {
-			if strings.HasSuffix(item.task.Name, "."+parent) {
-				for _, id := range views {
-					affected[id] = true
-				}
+		for parent := item.parent; parent != nil; parent = parent.parent {
+			for _, id := range rebuilt[parent.task.Name] {
+				affected[id] = true
 			}
 		}
 		for _, id := range item.plan.Views {

@@ -1,6 +1,9 @@
 package config
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -24,6 +27,47 @@ func TestStrictYAML(t *testing.T) {
 	if err != nil || s.SSH.HostTimeout != 3*time.Second {
 		t.Fatalf("settings %#v, error %v", s, err)
 	}
+}
+
+func TestLoadKeepsProxyKnownHostsSeparate(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	proxy := filepath.Join(dir, "bam-proxy.known_hosts")
+	profile := filepath.Join(dir, "bam.yml")
+	check := func(strict string, wantError bool) {
+		t.Helper()
+		input := fmt.Sprintf("ssh: {proxy_hosts: [proxy.example.test], known_hosts: %q}", strict)
+		if err := os.WriteFile(profile, []byte(input), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		settings, _, err := Load(t.Context(), profile)
+		if (err != nil) != wantError {
+			t.Errorf("known_hosts %q: error %v, want error %t", strict, err, wantError)
+		}
+		if err == nil && settings.SSH.ProxyKnownHosts != proxy {
+			t.Errorf("proxy file = %q, want %q", settings.SSH.ProxyKnownHosts, proxy)
+		}
+	}
+	check("known_hosts", false)
+	check("bam-proxy.known_hosts", true)
+	check(proxy, true)
+	alias := filepath.Join(t.TempDir(), "profile")
+	if err := os.Symlink(dir, alias); err != nil {
+		t.Fatal(err)
+	}
+	check(filepath.Join(alias, filepath.Base(proxy)), true)
+	if err := os.Symlink(filepath.Base(proxy), filepath.Join(dir, "strict")); err != nil {
+		t.Fatal(err)
+	}
+	check("strict", true)
+	if err := os.WriteFile(proxy, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(proxy, filepath.Join(dir, "linked")); err != nil {
+		t.Fatal(err)
+	}
+	check("linked", true)
+	check("strict", true)
 }
 
 func TestExplicitHTTPEndpoint(t *testing.T) {

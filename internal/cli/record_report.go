@@ -13,7 +13,8 @@ import (
 
 type recordRow struct {
 	dns.Record
-	Details dns.RecordDetails `json:"details,omitempty"`
+	Details   dns.RecordDetails `json:"details,omitempty"`
+	Addresses []dns.Address     `json:"addresses,omitempty"`
 }
 
 func matchRecords(items []dns.Record, owner string) []recordRow {

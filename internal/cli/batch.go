@@ -138,12 +138,8 @@ func (o *options) runDomainBatch(cmd *cobra.Command, tasks []domainTask, connect
 		if task.Action == "flush" {
 			phase.finish(cmd, o, connection, results, true)
 			phase.start = i + 1
-			if ctx.Err() != nil {
-				results = append(results, row)
-				continue
-			}
-			if phase.blocked {
-				row.Error = "前序 DNS 变更尚未确认上线，缓存刷新未执行"
+			row.Error = phase.flushBlockReason(o)
+			if ctx.Err() != nil || row.Error != "" {
 				results = append(results, row)
 				continue
 			}
@@ -209,6 +205,16 @@ func countBatchResults(results []domainTaskResult) (int, int, int) {
 type dnsBatchPhase struct {
 	start   int
 	blocked bool
+}
+
+func (p *dnsBatchPhase) flushBlockReason(o *options) string {
+	if !p.blocked || o.noDeploy {
+		return ""
+	}
+	if o.dryRun {
+		return "前序任务预检未完成，缓存预检未执行"
+	}
+	return "前序 DNS 变更尚未确认上线，缓存刷新未执行"
 }
 
 func (p *dnsBatchPhase) prepareDeployment(results []domainTaskResult) (changed []int, ordered []deploymentTarget, hasPreview bool) {
@@ -277,6 +283,8 @@ func (p *dnsBatchPhase) finish(cmd *cobra.Command, o *options, connection *comma
 		result.DeploymentBlocked = blocked
 		result.Deployments = deployments
 		switch {
+		case blocked && o.dryRun:
+			row.Error = "前序任务预检未完成，合并部署已暂停。"
 		case blocked:
 			result.State = "partial"
 			row.Error = "BAM 已写入，合并部署暂停，请核对前序变更"
@@ -301,24 +309,7 @@ func taskState(result any, err error) string {
 		return change.State
 	}
 	if entries, ok := result.([]cache.Result); ok {
-		if err == nil {
-			for _, entry := range entries {
-				if entry.State == "planned" {
-					return "planned"
-				}
-			}
-			return "complete"
-		}
-		unconfirmed := false
-		for _, entry := range entries {
-			if entry.State == "flushed" {
-				return "partial"
-			}
-			unconfirmed = unconfirmed || entry.State == "unconfirmed"
-		}
-		if unconfirmed {
-			return "unconfirmed"
-		}
+		return countCacheResults(entries).taskState()
 	}
 	if err != nil {
 		if _, ok := errors.AsType[usageError](err); ok {
@@ -401,6 +392,9 @@ func (t *domainTask) validateFields(node yaml.Node) error {
 			continue
 		case "servers":
 			if t.Action == "flush" {
+				if len(t.Servers) == 0 {
+					return invalid("servers 必须至少指定一台缓存服务器，省略该字段时使用配置中的服务器")
+				}
 				continue
 			}
 		case "profile", "follow_cname":

@@ -126,6 +126,7 @@ func (api *session) deploymentTargets(ctx context.Context, selected []int64, int
 	ids := slices.Clone(selected)
 	slices.Sort(ids)
 	ids = slices.Compact(ids)
+	addresses := managementAddresses(interfaces, len(ids))
 	targets := make([]deploymentTarget, 0, len(ids))
 	for _, id := range ids {
 		if id <= 0 {
@@ -138,22 +139,33 @@ func (api *session) deploymentTargets(ctx context.Context, selected []int64, int
 		if server.ID != id || server.Configuration.ID != api.settings.BAM.ConfigurationID {
 			return nil, errors.New("部署服务器不属于配置指定的 BAM Configuration")
 		}
-		targets = append(targets, targetForServer(server, interfaces))
+		targets = append(targets, targetForServer(server, addresses[id]))
 	}
 	return targets, nil
 }
 
-func targetForServer(server deployment.Server, interfaces []deployment.Interface) deploymentTarget {
-	target := deploymentTarget{ServerID: server.ID, ServerName: strings.TrimSpace(server.Name)}
-	var management []netip.Addr
+// A server can expose the same management IP through several interfaces.
+// A present but invalid value means the server supplied conflicting addresses.
+func managementAddresses(interfaces []deployment.Interface, serverCount int) map[int64]netip.Addr {
+	addresses := make(map[int64]netip.Addr, min(len(interfaces), serverCount))
 	for _, entry := range interfaces {
-		address := entry.ManagementAddress.Unmap()
-		if entry.Server.ID == server.ID && address.IsValid() && !address.IsUnspecified() && !slices.Contains(management, address) {
-			management = append(management, address)
+		addr := entry.ManagementAddress.Unmap()
+		if !addr.IsValid() || addr.IsUnspecified() {
+			continue
 		}
+		id := entry.Server.ID
+		if prev, ok := addresses[id]; ok && prev != addr {
+			addr = netip.Addr{}
+		}
+		addresses[id] = addr
 	}
-	if len(management) == 1 {
-		target.ServerIP = management[0].String()
+	return addresses
+}
+
+func targetForServer(server deployment.Server, addr netip.Addr) deploymentTarget {
+	target := deploymentTarget{ServerID: server.ID, ServerName: strings.TrimSpace(server.Name)}
+	if addr = addr.Unmap(); addr.IsValid() && !addr.IsUnspecified() {
+		target.ServerIP = addr.String()
 	}
 	return target
 }
@@ -187,20 +199,18 @@ func (api *session) deploy(ctx context.Context, service deployment.Service, serv
 
 func (api *session) checkReferences(ctx context.Context) error {
 	d := api.settings.DNS
-	if len(d.PrimaryInterfaces) > 0 {
-		resolvers, err := api.resolverInterfaces(ctx)
+	if len(d.PrimaryInterfaces) > 0 || len(d.ForwardProfiles) > 0 {
+		resolvers, err := api.resolverRoleInterfaces(ctx)
 		if err != nil {
 			return err
 		}
 		for _, id := range d.PrimaryInterfaces {
-			if !slices.ContainsFunc(resolvers, func(entry deployment.Interface) bool { return entry.ID == id }) {
+			if !slices.ContainsFunc(resolvers, func(entry dns.RoleInterface) bool { return entry.ID == id }) {
 				return errors.New("所配主接口不在托管的 DNS 解析接口列表中")
 			}
 		}
-	}
-	for _, p := range d.ForwardProfiles {
-		for _, id := range append([]int64{p.Primary}, p.Secondaries...) {
-			if _, err := api.interfaceByID(ctx, id); err != nil {
+		for _, profile := range d.ForwardProfiles {
+			if _, err := api.forwardInterfaces(ctx, profile, resolvers); err != nil {
 				return err
 			}
 		}

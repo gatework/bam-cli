@@ -90,6 +90,17 @@ func TestPoolServerPreviewNamesRoleAndInterface(t *testing.T) {
 	}
 }
 
+func TestPoolServerPreviewRejectsStaleInventory(t *testing.T) {
+	reads := poolServerInventory()
+	reads["GET /blocks/4/deploymentRoles"] = resourcePage()
+	reads["GET /interfaces/101"] = strings.Replace(poolServerInterface, "198.51.100.42", "198.51.100.72", 1)
+	path, calls := mockDHCPTargets(t, reads, "")
+	code, out, errs := invoke(t, path, "dhcp-pool", "update", dhcpCIDR, "--server", "198.51.100.42", "--dry-run")
+	if code != 1 || out != "" || !strings.Contains(errs, "接口") || len(writeCalls(calls())) != 0 {
+		t.Fatalf("exit %d, requests %v, result %s, stderr %s", code, calls(), out, errs)
+	}
+}
+
 func TestPoolServerCreatesPrimaryOnSelectedNetwork(t *testing.T) {
 	newNetworkWrites := []string{"POST /blocks/5/networks", poolRolePost,
 		"POST /networks/61/deploymentOptions", "POST /networks/61/deploymentOptions", "POST /networks/61/ranges"}
@@ -188,6 +199,13 @@ func TestPoolServerRejectsConflictingOrUnresolvedSelection(t *testing.T) {
 		{"local NONE stops binding", "dhcp-a", map[string]string{"GET /networks/61/deploymentRoles": none}},
 		{"inherited NONE stops binding", "dhcp-a", map[string]string{"GET /blocks/5/deploymentRoles": none}},
 		{"missing server", "does-not-exist", nil},
+		{"assigned interface lost the selected IP", "198.51.100.42", map[string]string{
+			"GET /interfaces/101": strings.Replace(poolServerInterface, "198.51.100.42", "198.51.100.72", 1),
+		}},
+		{"two inventory interfaces advertise the selected IP", "198.51.100.42", map[string]string{
+			"GET /configurations/1/servers": resourcePage(strings.Replace(poolServerA, poolServerInterface,
+				poolServerInterface+","+strings.Replace(poolServerInterface, `"id":101`, `"id":111`, 1), 1)),
+		}},
 		{"ambiguous server name", "dhcp-a", map[string]string{
 			"GET /configurations/1/servers": resourcePage(poolServerA, strings.Replace(poolServerB, "dhcp-b", "dhcp-a", 1)),
 		}},
@@ -251,6 +269,9 @@ func TestPoolServerRechecksRoleAfterNetworkCreation(t *testing.T) {
 		{name: "ancestor gains a primary role on the other server", afterCreate: map[string]string{
 			"GET /blocks/4/deploymentRoles":      resourcePage(dhcpPrimary),
 			"GET /deploymentRoles/71/interfaces": resourcePage(poolPeerInterface),
+		}},
+		{name: "the selected interface moves to another BDDS", afterCreate: map[string]string{
+			"GET /interfaces/101": strings.Replace(poolServerInterface, `"server":{"id":201}`, `"server":{"id":202}`, 1),
 		}},
 		{name: "BAM denies the role recheck", failRoute: "GET /networks/61/deploymentRoles", status: http.StatusForbidden},
 		{name: "BAM defers the role recheck", failRoute: "GET /networks/61/deploymentRoles", status: http.StatusAccepted},
@@ -389,7 +410,7 @@ func mockPoolRoleWrites(t *testing.T, existingNetwork bool, failRoute string, st
 		"GET /configurations/1/deploymentRoles": resourcePage(),
 		"POST /blocks/5/networks":               dhcpNetwork,
 		"POST /networks/61/deploymentOptions":   `{"id":63,"type":"DHCPv4ClientOption"}`,
-		"POST /networks/61/ranges":              dhcpPool,
+		"POST /networks/61/ranges":              `{"id":62,"type":"IPv4DHCPRange"}`,
 		poolRolePost:                            dhcpPrimary,
 		poolServerDeploy:                        `{"id":1201,"type":"FullDeployment","state":"QUEUED","service":"DHCPv4"}`,
 	})

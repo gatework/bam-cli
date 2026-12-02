@@ -202,7 +202,12 @@ func TestCacheRefreshesKeysOnlyForConfiguredProxy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(config, fmt.Appendf(profile, "  proxy_hosts: [%q]\n", proxy), 0o600); err != nil {
+	profile = fmt.Appendf(profile, "  proxy_hosts: [%q]\n  host_names:\n    %q: primary\n", proxy, proxy)
+	// Inventory belongs to the parent process and can exceed a worker's input limit.
+	for i := range 2048 {
+		profile = fmt.Appendf(profile, "    cache-%04d.example.test: building-%04d\n", i, i)
+	}
+	if err := os.WriteFile(config, profile, 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -212,9 +217,12 @@ func TestCacheRefreshesKeysOnlyForConfiguredProxy(t *testing.T) {
 	if exit, ok := errors.AsType[*exec.ExitError](err); !ok || exit.ExitCode() != 1 {
 		t.Fatalf("mixed result: %v, %s", err, output)
 	}
-	var rows []struct{ State, Reason string }
+	var rows []struct {
+		State, Reason string
+		HostName      string `json:"host_name"`
+	}
 	decodeResult(t, output, "bam.flush.v1", &rows)
-	if len(rows) != 2 || rows[0].State != "planned" || rows[1].Reason != "ssh: changed_host_key" {
+	if len(rows) != 2 || rows[0].State != "planned" || rows[0].HostName != "primary" || rows[1].Reason != "ssh: changed_host_key" {
 		t.Fatalf("unexpected results: %+v", rows)
 	}
 	current, err := os.ReadFile(dedicated)

@@ -7,6 +7,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/muesli/cancelreader"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
@@ -51,16 +52,13 @@ func flushCommand(o *options) *cobra.Command {
 			settings.SSH.HostTimeout = timeout
 		}
 		run, err := o.cacheOperation(cmd, settings.SSH, hosts, dryRun)
+		if err != nil {
+			return err
+		}
 		if single {
-			if err != nil {
-				return err
-			}
 			return run(names[0], o)
 		}
 		return o.runDomainBatch(cmd, domainTasks("flush", names), nil, func(task domainTask, taskOpts *options) error {
-			if err != nil {
-				return err
-			}
 			return run(task.Name, taskOpts)
 		})
 	}
@@ -85,10 +83,7 @@ func (o *options) cacheOperation(cmd *cobra.Command, settings config.SSH, hosts 
 	if len(hosts) == 0 {
 		return nil, invalid("请用 --server 或 ssh.hosts 指定至少一台服务器")
 	}
-	if _, err := cacheTargets(settings.ProxyHosts); err != nil {
-		return nil, invalid("ssh.proxy_hosts 中含有无效的代理地址")
-	}
-	unique, err := cacheTargets(hosts)
+	targets, err := cacheTargets(settings, hosts)
 	if err != nil {
 		return nil, err
 	}
@@ -97,58 +92,84 @@ func (o *options) cacheOperation(cmd *cobra.Command, settings config.SSH, hosts 
 		return nil, err
 	}
 	return func(name string, taskOpts *options) error {
-		return taskOpts.flushHosts(cmd, cache.Request{Name: name, SSH: settings, DryRun: dryRun}, password, unique)
+		request := cache.Request{
+			Name: name, DryRun: dryRun, Username: settings.Username,
+			IdentityFile: settings.IdentityFile, HostTimeout: settings.HostTimeout,
+		}
+		return taskOpts.flushHosts(cmd, request, password, targets)
 	}, nil
 }
 
-func cacheTargets(hosts []string) ([]string, error) {
-	var unique []string
-	seen := map[string]bool{}
-	for _, host := range hosts {
+type cacheHost struct {
+	address    string
+	name       string
+	knownHosts string
+	isProxy    bool
+}
+
+func cacheTargets(settings config.SSH, hosts []string) ([]cacheHost, error) {
+	proxies := make(map[string]bool, len(settings.ProxyHosts))
+	for _, host := range settings.ProxyHosts {
 		target, err := cache.Target(host)
+		if err != nil {
+			return nil, invalid("ssh.proxy_hosts 中含有无效的代理地址")
+		}
+		proxies[target.Address(22)] = true
+	}
+
+	unique := make([]cacheHost, 0, len(hosts))
+	seen := make(map[string]bool, len(hosts))
+	for _, raw := range hosts {
+		target, err := cache.Target(raw)
 		if err != nil {
 			return nil, usageError{err}
 		}
 		address := target.Address(22)
-		if !seen[address] {
-			unique = append(unique, address)
-			seen[address] = true
+		if seen[address] {
+			continue
 		}
+		seen[address] = true
+		host := cacheHost{
+			address: address, name: cacheHostName(settings.HostNames, address),
+			knownHosts: settings.KnownHosts, isProxy: proxies[address],
+		}
+		if host.isProxy {
+			host.knownHosts = settings.ProxyKnownHosts
+		}
+		unique = append(unique, host)
 	}
 	return unique, nil
 }
 
-func (o *options) flushHosts(cmd *cobra.Command, request cache.Request, password secret.Secret, hosts []string) error {
+func (o *options) flushHosts(cmd *cobra.Command, request cache.Request, password secret.Secret, hosts []cacheHost) error {
 	ctx := cmd.Context()
 	results := make([]cache.Result, 0, len(hosts))
-	completed, failed := 0, 0
 	for _, host := range hosts {
-		name := cacheHostName(request.SSH.HostNames, host)
 		if ctx.Err() != nil {
-			results = append(results, cache.Result{Host: host, HostName: name, State: "not_started"})
+			results = append(results, cache.Result{Host: host.address, HostName: host.name, State: "not_started"})
 			continue
 		}
-		request.Host = host
-		o.progress(cmd, "正在检查 BDDS 的 HA 状态 · %s", cacheHostLabel(host, name))
+		request.Host = host.address
+		request.KnownHosts = host.knownHosts
+		request.IsProxy = host.isProxy
+		o.progress(cmd, "正在检查 BDDS 的 HA 状态 · %s", cacheHostLabel(host.address, host.name))
 		result := cache.RunHost(ctx, request, password)
-		result.HostName = name
+		result.HostName = host.name
 		results = append(results, result)
-		switch result.State {
-		case "flushed", "planned":
-			completed++
-		case "skipped":
-		default:
-			failed++
-		}
+	}
+	counts := countCacheResults(results)
+	if o.capture != nil && counts.complete() {
+		// The batch handles its own interruption after recording this completed domain.
+		return emit(cmd, o, results)
 	}
 	err := ctx.Err()
-	if err == nil && (failed > 0 || completed == 0) {
+	if err == nil && !counts.complete() {
 		err = errors.New("缓存操作未全部完成，请查看各服务器的结果")
 	}
 	if o.json || o.capture != nil {
 		return errors.Join(emit(cmd, o, results), err)
 	}
-	return deploymentOutcome(writeCacheReport(cmd.OutOrStdout(), request, results), err, false)
+	return deploymentOutcome(writeCacheReport(cmd.OutOrStdout(), request, results, counts), err, false)
 }
 
 func (o *options) cachePassword(cmd *cobra.Command, settings config.SSH) (secret.Secret, error) {
@@ -159,7 +180,7 @@ func (o *options) cachePassword(cmd *cobra.Command, settings config.SSH) (secret
 			password = *o.batchPassword
 		}
 	}
-	err := cache.ValidateAuthentication(settings, password)
+	err := cache.ValidateAuthentication(settings.Username, settings.IdentityFile, password)
 	if err == nil {
 		return password, nil
 	}
@@ -169,12 +190,12 @@ func (o *options) cachePassword(cmd *cobra.Command, settings config.SSH) (secret
 		!term.IsTerminal(int(input.Fd())) || !term.IsTerminal(int(output.Fd())) {
 		return password, usageError{err}
 	}
-	value, err := readCachePassword(input, output)
+	value, err := readCachePassword(cmd.Context(), input, output)
 	if err != nil {
 		return password, err
 	}
 	password = secret.New(value)
-	if err := cache.ValidateAuthentication(settings, password); err != nil {
+	if err := cache.ValidateAuthentication(settings.Username, settings.IdentityFile, password); err != nil {
 		return password, usageError{err}
 	}
 	if o.batchPassword != nil {
@@ -183,7 +204,10 @@ func (o *options) cachePassword(cmd *cobra.Command, settings config.SSH) (secret
 	return password, nil
 }
 
-func readCachePassword(input, output *os.File) (_ string, err error) {
+func readCachePassword(ctx context.Context, input, output *os.File) (_ string, err error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	fd := int(input.Fd())
 	state, err := term.MakeRaw(fd)
 	if err != nil {
@@ -194,11 +218,35 @@ func readCachePassword(input, output *os.File) (_ string, err error) {
 			err = errors.Join(err, errors.New("无法恢复终端设置"))
 		}
 	}()
+	return readPasswordLine(ctx, input, output)
+}
+
+func readPasswordLine(ctx context.Context, input *os.File, output io.Writer) (_ string, err error) {
+	reader, err := cancelreader.NewReader(passwordTerminal{input})
+	if err != nil {
+		return "", errors.New("无法打开终端以输入 SSH 密码")
+	}
+	done := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		reader.Cancel()
+		close(done)
+	})
+	defer func() {
+		if !stop() {
+			<-done
+		}
+		if closeErr := reader.Close(); closeErr != nil {
+			err = errors.Join(err, errors.New("无法关闭终端输入"))
+		}
+	}()
 	t := term.NewTerminal(struct {
 		io.Reader
 		io.Writer
-	}{input, output}, "")
+	}{reader, output}, "")
 	value, err := t.ReadPassword("BDDS SSH 密码：")
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
 	if errors.Is(err, io.EOF) {
 		return "", context.Canceled
 	}
@@ -207,3 +255,9 @@ func readCachePassword(input, output *os.File) (_ string, err error) {
 	}
 	return value, nil
 }
+
+type passwordTerminal struct{ *os.File }
+
+// cancelreader uses select for /dev/tty on Darwin because kqueue can report a
+// readable terminal with no input. The shell can pass that device as /dev/stdin.
+func (passwordTerminal) Name() string { return "/dev/tty" }

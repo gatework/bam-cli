@@ -100,19 +100,51 @@ func Load(ctx context.Context, path string) (Settings, string, error) {
 	}
 	base := filepath.Dir(path)
 	settings.BAM.CAFile = bootstrap.ResolvePath(settings.BAM.CAFile, base, home)
+	settings.SSH.IdentityFile = bootstrap.ResolvePath(settings.SSH.IdentityFile, base, home)
+	settings.SSH.KnownHosts = bootstrap.ResolvePath(settings.SSH.KnownHosts, base, home)
 	if len(settings.SSH.ProxyHosts) > 0 {
 		settings.SSH.ProxyKnownHosts = filepath.Join(base, "bam-proxy.known_hosts")
 		strictPath := settings.SSH.KnownHosts
 		if strictPath == "" {
 			strictPath = filepath.Join(home, ".ssh", "known_hosts")
 		}
-		if strictPath == settings.SSH.ProxyKnownHosts {
-			return Settings{}, path, errors.New("代理指纹文件必须与常规 known_hosts 分开")
+		if err := checkKnownHostsPaths(strictPath, settings.SSH.ProxyKnownHosts); err != nil {
+			return Settings{}, path, err
 		}
 	}
-	settings.SSH.IdentityFile = bootstrap.ResolvePath(settings.SSH.IdentityFile, base, home)
-	settings.SSH.KnownHosts = bootstrap.ResolvePath(settings.SSH.KnownHosts, base, home)
 	return settings, path, nil
+}
+
+func checkKnownHostsPaths(strict, proxy string) error {
+	strictInfo, err := knownHostsInfo(strict)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	proxyInfo, err := knownHostsInfo(proxy)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	// On first use the file may not exist yet, but the directories can already be aliases.
+	if strictInfo == nil && proxyInfo == nil && filepath.Base(strict) == filepath.Base(proxy) {
+		strictInfo, _ = os.Stat(filepath.Dir(strict))
+		proxyInfo, _ = os.Stat(filepath.Dir(proxy))
+	}
+	if strict == proxy || os.SameFile(strictInfo, proxyInfo) {
+		return errors.New("代理指纹文件必须与常规 known_hosts 分开")
+	}
+	return nil
+}
+
+func knownHostsInfo(path string) (os.FileInfo, error) {
+	info, err := os.Stat(path)
+	if !errors.Is(err, os.ErrNotExist) {
+		return info, err
+	}
+	if _, err := os.Lstat(path); err != nil {
+		return nil, err
+	}
+	// A dangling link may start pointing into the other store after the first SSH connection.
+	return nil, fmt.Errorf("SSH 指纹文件 %q 指向不存在的文件，无法核对路径", path)
 }
 
 func decode(body []byte) (Settings, error) {

@@ -56,6 +56,7 @@ func (api *session) bddsInventory(ctx context.Context, detail bool) ([]bddsDevic
 			"_embedded.servers.name", "_embedded.servers.configuration.id", "_embedded.servers._embedded.interfaces")
 	}
 	var devices []bddsDevice
+	interfaceOwners := make(map[int64]int64)
 	for device, err := range servers.All(ctx, bam.ListOptions{Fields: fields}) {
 		if err != nil {
 			return nil, err
@@ -63,11 +64,11 @@ func (api *session) bddsInventory(ctx context.Context, detail bool) ([]bddsDevic
 		if !isBDDS(device.Server) {
 			continue
 		}
-		if err := device.checkInterfaces(configurationID); err != nil {
+		if err := device.checkInterfaces(configurationID, interfaceOwners); err != nil {
 			return nil, err
 		}
 		if detail && device.Type == "HAServer" {
-			if err := device.checkMembers(configurationID); err != nil {
+			if err := device.checkMembers(configurationID, interfaceOwners); err != nil {
 				return nil, err
 			}
 		} else {
@@ -95,7 +96,7 @@ func compareBDDS(a, b bddsDevice) int {
 	return cmp.Or(strings.Compare(a.Name, b.Name), cmp.Compare(a.ID, b.ID))
 }
 
-func (d *bddsDevice) checkInterfaces(configurationID int64) error {
+func (d *bddsDevice) checkInterfaces(configurationID int64, owners map[int64]int64) error {
 	if d.ID <= 0 || d.Configuration.ID != configurationID {
 		return fmt.Errorf("无法确认 BDDS 服务器 ID %d 属于当前 BAM 配置 %d", d.ID, configurationID)
 	}
@@ -106,6 +107,10 @@ func (d *bddsDevice) checkInterfaces(configurationID int64) error {
 		if iface.Type != "NetworkInterface" && iface.Type != "PublishedInterface" {
 			return fmt.Errorf("BDDS 接口 ID %d 的类型无法识别", iface.ID)
 		}
+		if owner, ok := owners[iface.ID]; ok && owner != d.ID {
+			return fmt.Errorf("BDDS 接口 ID %d 同时出现在服务器 ID %d 和 %d 下", iface.ID, owner, d.ID)
+		}
+		owners[iface.ID] = d.ID
 	}
 	slices.SortFunc(d.Embedded.Interfaces, func(a, b deployment.Interface) int {
 		return cmp.Or(strings.Compare(a.Name, b.Name), cmp.Compare(a.ID, b.ID))
@@ -113,13 +118,13 @@ func (d *bddsDevice) checkInterfaces(configurationID int64) error {
 	return nil
 }
 
-func (d *bddsDevice) checkMembers(configurationID int64) error {
+func (d *bddsDevice) checkMembers(configurationID int64, owners map[int64]int64) error {
 	for i := range d.Embedded.Members {
 		member := &d.Embedded.Members[i]
 		if member.ID == d.ID || member.Type != "Server" {
 			return fmt.Errorf("无法确认服务器 ID %d 是 xHA 服务器 ID %d 的物理成员", member.ID, d.ID)
 		}
-		if err := member.checkInterfaces(configurationID); err != nil {
+		if err := member.checkInterfaces(configurationID, owners); err != nil {
 			return err
 		}
 		member.Embedded.Members = nil

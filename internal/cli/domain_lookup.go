@@ -40,17 +40,22 @@ type zoneKey struct {
 	name string
 }
 
+type recordRead struct {
+	rows []recordRow
+	errs []error
+}
+
 type zoneRecords struct {
-	owners        map[string][]recordRow
+	names         []string
+	owners        map[string]recordRead
 	forwarding    forwardingSummary
 	forwardingErr error
 }
 
 type domainQuery struct {
 	api     *session
-	names   []string
 	zones   map[zoneKey][]dns.Zone
-	records map[int64]zoneRecords
+	records map[int64]*zoneRecords
 	options map[forwardingScope]optionRead
 }
 
@@ -65,12 +70,12 @@ func (o *options) lookupDomains(cmd *cobra.Command, api *session, views []int64,
 	ctx := cmd.Context()
 	results := queryDomainViews(ctx, api, names, views)
 	var report strings.Builder
-	var failure error
+	var failures []error
 	for i, name := range names {
 		rows := results[i*len(views) : (i+1)*len(views)]
 		for _, row := range rows {
 			if row.Error != "" || row.ClientMatchError != "" {
-				failure = errors.Join(failure, fmt.Errorf("域名 %s 的查询未全部完成", consoleText(name)))
+				failures = append(failures, fmt.Errorf("域名 %s 的查询未全部完成", consoleText(name)))
 				break
 			}
 		}
@@ -78,10 +83,17 @@ func (o *options) lookupDomains(cmd *cobra.Command, api *session, views []int64,
 			o.appendDomainViews(&report, rows)
 		}
 	}
-	failure = errors.Join(failure, ctx.Err())
+	failure := errors.Join(append(failures, ctx.Err())...)
 	if o.json {
 		if o.recordLookupJSON {
-			return errors.Join(emit(cmd, o, results[0].recordRows), failure)
+			row := results[0]
+			// The legacy record array has no fields for lookup diagnostics.
+			for _, message := range []string{row.Error, row.ClientMatchError} {
+				if message != "" {
+					failure = errors.Join(failure, errors.New(message))
+				}
+			}
+			return errors.Join(emit(cmd, o, row.recordRows), failure)
 		}
 		return errors.Join(emit(cmd, o, results), failure)
 	}
@@ -97,17 +109,19 @@ func queryDomainViews(ctx context.Context, api *session, names []string, views [
 			workers.Go(func() {
 				viewID := views[i]
 				view, viewErr := api.viewByID(ctx, viewID)
-				query := domainQuery{api: api, names: names, zones: map[zoneKey][]dns.Zone{}, records: map[int64]zoneRecords{}, options: map[forwardingScope]optionRead{}}
+				query := domainQuery{api: api, zones: map[zoneKey][]dns.Zone{}, records: map[int64]*zoneRecords{}, options: map[forwardingScope]optionRead{}}
+				var located []locatedDomain
 				var matches []clientMatch
 				var matchErr error
 				if viewErr == nil {
 					matches, matchErr = query.viewClientMatches(ctx, viewID)
+					located = query.locateDomains(ctx, viewID, names)
 				}
 				for n, name := range names {
 					row := domainLookup{Name: name}
 					err := viewErr
 					if err == nil {
-						row, err = query.lookupDomain(ctx, viewID, name, len(views) > 1)
+						row, err = query.lookupDomain(ctx, viewID, located[n], len(views) > 1)
 					}
 					row.ViewID, row.ViewName, row.ClientMatches = viewID, view.Name, matches
 					if matchErr != nil {
@@ -189,17 +203,33 @@ func dnsViewLabel(view int64, name string) string {
 	return fmt.Sprintf("%s（ID %s）", consoleText(name), id)
 }
 
-func (q *domainQuery) lookupDomain(ctx context.Context, view int64, name string, allowMissing bool) (domainLookup, error) {
-	result := domainLookup{Name: name}
-	if ip, err := netip.ParseAddr(name); err == nil && ip.Is4() {
-		return result, invalid("多域名查询只接受域名，查询 IP 请用 bam ip")
+type locatedDomain struct {
+	name string
+	zone dns.Zone
+	err  error
+}
+
+// Resolve ownership first so parent-zone reads only include names served by that zone.
+func (q *domainQuery) locateDomains(ctx context.Context, view int64, names []string) []locatedDomain {
+	located := make([]locatedDomain, len(names))
+	for i, raw := range names {
+		name := strings.ToLower(strings.TrimSuffix(raw, "."))
+		zone, err := q.containingZone(ctx, view, name)
+		located[i] = locatedDomain{name: name, zone: zone, err: err}
+		if err != nil {
+			continue
+		}
+		if q.records[zone.ID] == nil {
+			q.records[zone.ID] = &zoneRecords{}
+		}
+		q.records[zone.ID].names = append(q.records[zone.ID].names, name)
 	}
-	owner, err := domain(name, true)
-	if err != nil {
-		return result, err
-	}
-	result.Name = owner
-	zone, err := q.containingZone(ctx, view, owner)
+	return located
+}
+
+func (q *domainQuery) lookupDomain(ctx context.Context, view int64, located locatedDomain, allowMissing bool) (domainLookup, error) {
+	owner, zone, err := located.name, located.zone, located.err
+	result := domainLookup{Name: owner}
 	if errors.Is(err, bam.ErrNotFound) {
 		result.Kind = "未找到该域名的配置"
 		result, optionErr := q.withForwardingOptions(ctx, result, zone, view)
@@ -211,18 +241,17 @@ func (q *domainQuery) lookupDomain(ctx context.Context, view int64, name string,
 	if err != nil {
 		return result, err
 	}
-	data, ok := q.records[zone.ID]
-	if !ok {
-		data.owners, err = q.lookupZoneRecords(ctx, zone)
-		if err != nil {
-			return result, err
-		}
+	data := q.records[zone.ID]
+	if data.owners == nil {
+		data.owners = q.lookupZoneRecords(ctx, zone, data.names)
 		data.forwarding, data.forwardingErr = q.api.zoneForwarding(ctx, zone)
-		if data.forwardingErr == nil {
-			q.records[zone.ID] = data
-		}
 	}
-	result, err = q.api.readDomainRecords(ctx, zone, owner, data.owners[owner], data.forwarding, data.forwardingErr)
+	read := data.owners[owner]
+	result, err = q.api.readDomainRecords(ctx, zone, owner, read.rows, data.forwarding, data.forwardingErr)
+	if len(read.errs) > 0 {
+		result.Kind = "记录未查全"
+		return result, errors.Join(errors.Join(read.errs...), err)
+	}
 	if err != nil || data.forwarding.configured || len(result.Records) > 0 {
 		return result, err
 	}
@@ -246,32 +275,38 @@ func (q *domainQuery) withForwardingOptions(ctx context.Context, result domainLo
 	return result, nil
 }
 
-func (q *domainQuery) lookupZoneRecords(ctx context.Context, zone dns.Zone) (map[string][]recordRow, error) {
-	owners := map[string][]recordRow{}
-	zoneName := strings.ToLower(strings.TrimSuffix(zone.AbsoluteName, "."))
-	for _, raw := range q.names {
-		name := strings.ToLower(strings.TrimSuffix(raw, "."))
-		if name == zoneName || strings.HasSuffix(name, "."+zoneName) {
-			owners[name] = nil
-		}
-	}
-	for names := range slices.Chunk(slices.Sorted(maps.Keys(owners)), 8) {
+func (q *domainQuery) lookupZoneRecords(ctx context.Context, zone dns.Zone, names []string) map[string]recordRead {
+	owners := make(map[string]recordRead, len(names))
+	records := bam.ChildCollection[zoneRecordDocument](q.api.client, "zones", zone.ID, "resourceRecords")
+	slices.Sort(names)
+	for names := range slices.Chunk(slices.Compact(names), 8) {
 		filters := make([]bam.Filter, 0, len(names))
 		for _, name := range names {
 			filters = append(filters, bam.Match("absoluteName", name))
 		}
-		records := dns.New(q.api.client).Records(zone.ID)
 		for record, err := range records.All(ctx, bam.ListOptions{Where: bam.Or(filters...)}) {
 			if err != nil {
-				return nil, err
+				for _, name := range names {
+					read := owners[name]
+					read.errs = append(read.errs, err)
+					owners[name] = read
+				}
+				break
 			}
 			name := strings.ToLower(strings.TrimSuffix(record.AbsoluteName, "."))
-			if slices.Contains(names, name) {
-				owners[name] = append(owners[name], recordRow{Record: record, Details: record.Details})
+			if !slices.Contains(names, name) {
+				continue
 			}
+			read := owners[name]
+			if err := record.checkZone(q.api, zone); err != nil {
+				read.errs = append(read.errs, err)
+			} else {
+				read.rows = append(read.rows, recordRow{Record: record.Record, Details: record.Details})
+			}
+			owners[name] = read
 		}
 	}
-	return owners, nil
+	return owners
 }
 
 func (q *domainQuery) containingZone(ctx context.Context, view int64, name string) (dns.Zone, error) {
@@ -334,19 +369,36 @@ func (api *session) readDomainRecords(ctx context.Context, zone dns.Zone, name s
 	if err != nil {
 		err = fmt.Errorf("读取转发配置失败：%w", err)
 	}
-	for _, row := range rows {
-		value, kind := recordValue(row.Record)
-		if _, ok := row.Details.(*dns.HostDetails); ok {
-			addresses, addressErr := collect(dns.New(api.client).Addresses(row.ID).All(ctx, bam.ListOptions{}))
+	for i := range result.recordRows {
+		row := &result.recordRows[i]
+		var value, kind string
+		if host, ok := row.Details.(*dns.HostDetails); ok {
+			addresses, addressErr := api.lookupHostAddresses(ctx, row.ID, host.Addresses)
+			row.Addresses = addresses
+			value, kind = recordAddresses(addresses), "Host"
 			if addressErr != nil {
 				err = errors.Join(err, fmt.Errorf("读取记录 %d 的关联地址失败：%w", row.ID, addressErr))
-			} else {
-				value = recordAddresses(addresses)
 			}
+		} else {
+			value, kind = recordValue(row.Record)
 		}
 		result.Records = append(result.Records, domainRecord{ID: row.ID, Kind: kind, Value: value, TTL: row.TTL})
 	}
 	return result, err
+}
+
+func (api *session) lookupHostAddresses(ctx context.Context, id int64, embedded []dns.Address) ([]dns.Address, error) {
+	var addresses []dns.Address
+	for address, err := range dns.New(api.client).Addresses(id).All(ctx, bam.ListOptions{}) {
+		if err != nil {
+			if len(addresses) == 0 {
+				return embedded, err
+			}
+			return addresses, err
+		}
+		addresses = append(addresses, address)
+	}
+	return addresses, nil
 }
 
 func (r domainLookup) appendReport(report *strings.Builder, detail bool) {

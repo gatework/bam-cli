@@ -38,7 +38,7 @@ func workflowID(err error) int64 {
 	return 0
 }
 
-// VerificationError identifies a role check that failed before or after a write.
+// VerificationError identifies a resource check that failed before or after a write.
 type VerificationError struct {
 	Err         error
 	BeforeWrite bool

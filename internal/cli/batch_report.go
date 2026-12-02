@@ -37,9 +37,6 @@ func (o *options) writeBatchReport(w io.Writer, results []domainTaskResult, done
 		var prior int
 		if o.dryRun {
 			prior = writes.previous(row, change)
-			if change.DeploymentBlocked {
-				row.Error = "前序任务预检未完成，合并部署已暂停。"
-			}
 		}
 		if change.preview != nil {
 			fmt.Fprintf(&report, "%d. ", row.Task)
@@ -127,6 +124,9 @@ func appendBatchSteps(report *strings.Builder, steps []step) {
 }
 
 func (row domainTaskResult) appendDeployment(report *strings.Builder, result changeResult, groups map[int]bool) {
+	if result.DeploymentBlocked {
+		return
+	}
 	if row.previewTargets != nil {
 		appendDeploymentTargets(report, row.previewTargets)
 		return

@@ -36,6 +36,7 @@ var cacheReasons = map[string]string{ //nolint:gosec // G101 flags translated au
 	"SSH connection or authentication failed":          "SSH 连接或认证失败",
 	"could not resolve the bam executable":             "无法定位 bam 可执行文件",
 	"could not encode worker input":                    "无法生成 SSH 执行参数",
+	"could not start SSH worker":                       "无法启动 SSH 执行进程",
 	"SSH worker exited before returning a result":      "SSH 执行进程退出时未返回结果",
 	"invalid SSH worker result":                        "SSH 执行进程返回的结果无效",
 	"invalid host or DNS name":                         "服务器地址或域名无效",
@@ -43,7 +44,52 @@ var cacheReasons = map[string]string{ //nolint:gosec // G101 flags translated au
 	"could not open Expect session":                    "无法建立 SSH 命令会话",
 }
 
-func writeCacheReport(w io.Writer, request cache.Request, results []cache.Result) error {
+type cacheCounts struct{ flushed, planned, skipped, failed, unconfirmed, notStarted int }
+
+func countCacheResults(results []cache.Result) cacheCounts {
+	var counts cacheCounts
+	for _, row := range results {
+		switch row.State {
+		case "flushed":
+			counts.flushed++
+		case "planned":
+			counts.planned++
+		case "skipped":
+			counts.skipped++
+		case "unconfirmed":
+			counts.unconfirmed++
+		case "not_started":
+			counts.notStarted++
+		default:
+			counts.failed++
+		}
+	}
+	return counts
+}
+
+func (c cacheCounts) complete() bool {
+	return c.flushed+c.planned > 0 && c.failed+c.unconfirmed+c.notStarted == 0
+}
+
+func (c cacheCounts) taskState() string {
+	switch {
+	case c.complete():
+		if c.planned > 0 {
+			return "planned"
+		}
+		return "complete"
+	case c.flushed+c.planned > 0:
+		return "partial"
+	case c.unconfirmed > 0:
+		return "unconfirmed"
+	case c.notStarted > 0 && c.failed == 0:
+		return "not_started"
+	default:
+		return "failed"
+	}
+}
+
+func writeCacheReport(w io.Writer, request cache.Request, results []cache.Result, counts cacheCounts) error {
 	var report strings.Builder
 	action := "DNS 缓存刷新"
 	success := "已刷新"
@@ -51,17 +97,13 @@ func writeCacheReport(w io.Writer, request cache.Request, results []cache.Result
 		action, success = "DNS 缓存刷新预检", "可刷新"
 	}
 	fmt.Fprintf(&report, "%s  %s\n", action, request.Name)
-	counts := make(map[string]int, len(cacheStates))
-	for _, row := range results {
-		counts[row.State]++
-	}
 	if err := writeCacheRows(&report, results); err != nil {
 		return err
 	}
 	fmt.Fprintf(&report, "\n共 %d 台 · %s %d · 跳过 %d · 失败 %d · 结果未确认 %d", len(results), success,
-		counts["flushed"]+counts["planned"], counts["skipped"], counts["failed"], counts["unconfirmed"])
-	if counts["not_started"] > 0 {
-		fmt.Fprintf(&report, " · 未执行 %d", counts["not_started"])
+		counts.flushed+counts.planned, counts.skipped, counts.failed, counts.unconfirmed)
+	if counts.notStarted > 0 {
+		fmt.Fprintf(&report, " · 未执行 %d", counts.notStarted)
 	}
 	report.WriteByte('\n')
 	_, err := io.WriteString(w, report.String())

@@ -183,6 +183,23 @@ func TestBDDSRejectsConflictingOwnership(t *testing.T) {
 	}
 }
 
+func TestBDDSRejectsAnInterfaceClaimedAcrossPages(t *testing.T) {
+	path, _ := mockBAM(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != bddsServerPath {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL)
+		}
+		if r.URL.Query().Get("offset") == "0" {
+			send(t, w, `{"count":1,"data":[`+poolServerA+`],"_links":{"next":{"href":"?offset=1"}}}`)
+			return
+		}
+		send(t, w, resourcePage(strings.Replace(poolServerB, `"id":106`, `"id":101`, 1)))
+	})
+	code, out, errs := invoke(t, path, "bdds", "--detail")
+	if code != 1 || out != "" || !strings.Contains(errs, "101") {
+		t.Fatalf("exit %d, result %s, stderr %s", code, out, errs)
+	}
+}
+
 func TestBDDSEmptyInventory(t *testing.T) {
 	path := bddsFixture(t, `{"id":7,"type":"Server","name":"external","profile":"OTHER_DNS_SERVER","configuration":{"id":1}}`)
 	code, out, errs := invoke(t, path, "bdds")

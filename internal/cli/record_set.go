@@ -148,7 +148,7 @@ func (r recordSet) planView(ctx context.Context, api *session, o *options, view 
 	if slices.ContainsFunc(roles, func(role dns.Role) bool { return role.RoleType == dns.RoleForwarding }) {
 		return r.planUnderForwarding(ctx, api, o, zone, name)
 	}
-	rows, err := ownerRecords(ctx, api, zone.ID, name)
+	rows, err := ownerRecords(ctx, api, zone, name)
 	if err != nil {
 		return nil, err
 	}
@@ -165,7 +165,7 @@ func (r recordSet) planUnderForwarding(ctx context.Context, api *session, o *opt
 	if sameName(name, parent.AbsoluteName) {
 		return nil, invalid("该域名本身已有转发配置，请先核对当前设置")
 	}
-	rows, err := ownerRecords(ctx, api, parent.ID, name)
+	rows, err := ownerRecords(ctx, api, parent, name)
 	if err != nil {
 		return nil, err
 	}
@@ -180,12 +180,12 @@ func (r recordSet) planUnderForwarding(ctx context.Context, api *session, o *opt
 	return (preset{record: &r, createOnly: true}).planManagedZone(ctx, api, o, parent.View.ID, name, interfaces)
 }
 
-func ownerRecords(ctx context.Context, api *session, zone int64, name string) ([]dns.Record, error) {
-	rows, err := collect(dns.New(api.client).Records(zone).All(ctx, bam.ListOptions{}))
-	if err != nil {
-		return nil, err
+func ownerRecords(ctx context.Context, api *session, zone dns.Zone, name string) ([]dns.Record, error) {
+	filter := bam.Match("absoluteName", name)
+	if zone.Type == "ExternalHostsZone" {
+		filter = bam.Or(filter, bam.Match("name", name))
 	}
-	return slices.DeleteFunc(rows, func(row dns.Record) bool { return !sameName(row.AbsoluteName, name) }), nil
+	return api.zoneRecords(ctx, zone, filter, func(row dns.Record) bool { return sameName(recordAbsoluteName(row), name) })
 }
 
 func aRecords(rows []dns.Record) ([]dns.Record, *dns.Record, error) {
@@ -306,7 +306,7 @@ func (r recordSet) planHost(ctx context.Context, api *session, o *options, zone 
 	if !changes.Addresses.IsSet() && !metadata.TTL.IsSet() {
 		return nil, nil
 	}
-	return []step{updateRecordStep(api, o, zone, name, host.ID, wanted, changes)}, nil
+	return []step{updateRecordStep(api, o, zone, name, *host, wanted, changes)}, nil
 }
 
 func (r recordSet) planGenericA(api *session, o *options, zone *dns.Zone, name string, rows []dns.Record) ([]step, error) {
@@ -334,9 +334,8 @@ func (r recordSet) planGenericA(api *session, o *options, zone *dns.Zone, name s
 			r.preview.before = r.preview.before.with(addr.String(), row.TTL, row.ID)
 		}
 		if r.replace && !slices.Contains(r.addresses, addr) || seen[addr] {
-			id := row.ID
-			removals = append(removals, deleteStep("delete_record", id, func(ctx context.Context) error {
-				return dns.New(api.client).Records(zone.ID).Delete(ctx, id, o.writeOptions()...)
+			removals = append(removals, deleteStep("delete_record", row.ID, func(ctx context.Context) error {
+				return api.deleteRecord(ctx, *zone, row, o.writeOptions())
 			}))
 			continue
 		}
@@ -345,7 +344,7 @@ func (r recordSet) planGenericA(api *session, o *options, zone *dns.Zone, name s
 			r.preview.after = r.preview.after.with(addr.String(), ttl, row.ID)
 		}
 		if change := r.ttlChange(row.TTL); change.TTL.IsSet() {
-			steps = append(steps, updateRecordStep(api, o, zone, name, row.ID, addr, change))
+			steps = append(steps, updateRecordStep(api, o, zone, name, row, addr, change))
 		}
 	}
 	for _, addr := range r.addresses {
@@ -403,25 +402,40 @@ func createDNSRecord(ctx context.Context, client *bam.Client, o *options, zone d
 	if err := document.Set("absoluteName", name); err != nil {
 		return dns.Record{}, err
 	}
+	var kind string
+	if err := json.Unmarshal(document["type"], &kind); err != nil {
+		return dns.Record{}, fmt.Errorf("读取 DNS 记录类型失败：%w", err)
+	}
 	records := bam.ChildCollection[dns.Record](client, "zones", zone.ID, "resourceRecords")
 	record, err := records.Create(ctx, document, options...)
+	if err == nil && record.Type != kind {
+		return record, fmt.Errorf("BAM 返回的记录类型 %q 与请求的 %q 不符，请核对记录 ID %d", record.Type, kind, record.ID)
+	}
 	return verifyCreatedRecord(record, name, err)
 }
 
 func verifyCreatedRecord(record dns.Record, name string, err error) (dns.Record, error) {
-	if err == nil && (record.ID <= 0 || !sameName(record.AbsoluteName, name)) {
-		err = fmt.Errorf("BAM 返回的记录名 %q 与请求的 %q 不符，请核对记录 ID %d", record.AbsoluteName, name, record.ID)
+	owner := recordAbsoluteName(record)
+	if err == nil && (record.ID <= 0 || !sameName(owner, name)) {
+		err = fmt.Errorf("BAM 返回的记录名 %q 与请求的 %q 不符，请核对记录 ID %d", owner, name, record.ID)
 	}
 	return record, err
 }
 
-func updateRecordStep(api *session, o *options, zone *dns.Zone, name string, id int64, detail any, changes dns.RecordChanges) step {
-	return step{Action: "update_record", ObjectID: id, Detail: detail, Apply: func(ctx context.Context) (any, error) {
+func recordAbsoluteName(record dns.Record) string {
+	if record.AbsoluteName == "" && record.Type == string(dns.External) {
+		return record.Name
+	}
+	return record.AbsoluteName
+}
+
+func updateRecordStep(api *session, o *options, zone *dns.Zone, name string, record dns.Record, detail any, changes dns.RecordChanges) step {
+	return step{Action: "update_record", ObjectID: record.ID, Detail: detail, Apply: func(ctx context.Context) (any, error) {
 		options := recordWriteOptions(o, zone, name)
 		if _, ok := changes.(dns.HostChanges); ok {
 			options = append(options, bam.WriteHeader("x-bcn-auto-create-network", "false"))
 		}
-		return dns.New(api.client).Records(zone.ID).Update(ctx, id, changes, options...)
+		return api.updateRecord(ctx, *zone, record, changes, options)
 	}}
 }
 

@@ -116,7 +116,7 @@ func (f *forwardOutput) appendRow(b *strings.Builder, row domainTaskResult, resu
 		f.appendForwardPreview(b, result)
 	}
 	f.appendSteps(b, result, detail)
-	if row.State == "planned" {
+	if row.State == "planned" && !result.DeploymentBlocked {
 		appendDeploymentTargets(b, result.Targets)
 	}
 }

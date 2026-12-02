@@ -2,10 +2,78 @@ package cli_test
 
 import (
 	"encoding/json"
+	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
+
+func TestReservationConversionRechecksCurrentLease(t *testing.T) {
+	const lease = `{"id":9,"type":"IPv4Address","name":"old","address":"192.0.2.15","state":"DHCP_LEASED","configuration":{"id":1},"macAddress":{"address":"02:00:00:00:00:01"},"retained":17}`
+	for _, tc := range []struct {
+		name    string
+		current string
+	}{
+		{"client reassigned", strings.Replace(lease, "00:01", "00:02", 1)},
+		{"configuration changed", strings.Replace(lease, `"id":1`, `"id":2`, 1)},
+		{"network changed", strings.Replace(lease, `"id":9`, `"id":9,"_links":{"up":{"href":"/api/v2/networks/66"}}`, 1)},
+		{"address reclaimed", strings.Replace(lease, "DHCP_LEASED", "GATEWAY", 1)},
+		{"same client", lease},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var writes atomic.Int64
+			path, _ := mockBAM(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.Method + " " + r.URL.Path {
+				case "GET /api/v2/networks":
+					send(t, w, resourcePage(dhcpNetwork))
+				case "GET /api/v2/addresses":
+					send(t, w, resourcePage(lease))
+				case "GET /api/v2/addresses/9":
+					send(t, w, tc.current)
+				case "PUT /api/v2/addresses/9":
+					writes.Add(1)
+					body := readObject(t, r)
+					if string(body["name"]) != `"printer"` || string(body["retained"]) != "17" {
+						t.Errorf("lost requested name or unrelated address data: %s", body)
+					}
+					sendObject(t, w, body)
+				default:
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+					w.WriteHeader(http.StatusNotFound)
+				}
+			})
+			code, out, errs := invoke(t, path, "dhcp", "reservation", "add", "192.0.2.15",
+				"--mac", "02:00:00:00:00:01", "--name", "printer", "--no-deploy")
+			if tc.current == lease {
+				if code != 0 || writes.Load() != 1 {
+					t.Fatalf("exit %d, writes %d, result %s, stderr %s", code, writes.Load(), out, errs)
+				}
+			} else if code == 0 || writes.Load() != 0 || !strings.Contains(out, `"state":"not_started"`) {
+				t.Fatalf("exit %d, writes %d, result %s, stderr %s", code, writes.Load(), out, errs)
+			}
+		})
+	}
+}
+
+func TestReservationCreationRequiresConsistentReceipt(t *testing.T) {
+	const created = `{"id":64,"type":"IPv4Address","state":"DHCP_RESERVED","address":"192.0.2.40","macAddress":{"address":"02:00:00:00:00:40"}}`
+	const post = "POST /networks/61/addresses"
+	for _, tc := range []struct{ name, reply string }{
+		{"different address", strings.Replace(created, "192.0.2.40", "192.0.2.41", 1)},
+		{"different client", strings.Replace(created, "00:40", "00:41", 1)},
+		{"different network", strings.Replace(created, `"id":64`, `"id":64,"_links":{"up":{"href":"/api/v2/networks/70"}}`, 1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path, calls := mockDHCPTargets(t, map[string]string{post: tc.reply}, "")
+			code, out, errs := invoke(t, path, "dhcp", "reservation", "add", "192.0.2.40", "--mac", "02:00:00:00:00:40")
+			if writes := writeCalls(calls()); code != 1 || !slices.Equal(writes, []string{post}) ||
+				!strings.Contains(out, `"state":"unconfirmed"`) || !strings.Contains(out, `"id":64`) {
+				t.Fatalf("exit %d, writes %v, result %s, stderr %s", code, writes, out, errs)
+			}
+		})
+	}
+}
 
 func TestDHCPPoolStopsAfterMismatchedIPAMCreate(t *testing.T) {
 	const networkPost = "POST /blocks/5/networks"

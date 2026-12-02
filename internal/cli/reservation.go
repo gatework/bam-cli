@@ -94,7 +94,6 @@ func parseMAC(raw string) (ipam.MAC, error) {
 
 func (o *options) reservationAction(cmd *cobra.Command, api *session, action string, args []string, input reservationInput) error {
 	ctx := cmd.Context()
-	client := dhcp.New(api.client)
 	if action == "list" {
 		p, err := prefix4(input.network)
 		if err != nil {
@@ -104,11 +103,13 @@ func (o *options) reservationAction(cmd *cobra.Command, api *session, action str
 		if err != nil {
 			return err
 		}
-		values, err := collect(client.Reservations(network.ID).All(ctx, bam.ListOptions{}))
-		if err != nil {
-			return err
-		}
-		return emit(cmd, o, values)
+		rows := api.networkReservations(network.ID).All(ctx, bam.ListOptions{})
+		return emitIPAMList(cmd, o, rows, func(r reservationDocument) (ipam.Address, error) {
+			if !p.Contains(r.Address.Address) {
+				return r.Address, errors.New("返回的固定绑定地址不在选定网段内")
+			}
+			return r.Address, r.checkNetwork(api, network.ID)
+		})
 	}
 	ip, err := ipv4(args[0])
 	if err != nil {
@@ -118,30 +119,33 @@ func (o *options) reservationAction(cmd *cobra.Command, api *session, action str
 	if err != nil {
 		return err
 	}
-	reservations := client.Reservations(network.ID)
 	if action == "add" {
-		return o.addReservation(cmd, api, reservations, network, ip, input)
+		return o.addReservation(cmd, api, network, ip, input)
 	}
 	if action == "fix" {
 		return o.fixReservation(cmd, api, network, ip)
 	}
-	item, err := reservations.FindByIP(ctx, ip)
+	filter := bam.ListOptions{Where: bam.Match("address", ip.String()), Limit: 2}
+	rows := api.networkReservations(network.ID).All(ctx, filter)
+	item, err := oneIPAMMatch(rows, func(r reservationDocument) bool {
+		return r.Type == "IPv4Address" && r.State == ipam.StateDHCPReserved && r.Address.Address == ip
+	})
 	if err != nil {
 		return err
 	}
-	if item.Address != ip || item.ID <= 0 || item.Configuration.ID != api.settings.BAM.ConfigurationID {
-		return errors.New("固定地址绑定不属于选定网段")
+	if err := item.checkNetwork(api, network.ID); err != nil {
+		return err
 	}
-	return o.existingReservation(cmd, api, reservations, item, networkScope(network), action, input)
+	return o.existingReservation(cmd, api, item.Address, networkScope(network), action, input)
 }
 
-func (o *options) existingReservation(cmd *cobra.Command, api *session, reservations dhcp.Reservations, item ipam.Address, scope dhcpScope, action string, input reservationInput) error {
+func (o *options) existingReservation(cmd *cobra.Command, api *session, item ipam.Address, scope dhcpScope, action string, input reservationInput) error {
 	switch action {
 	case "get":
 		return emit(cmd, o, item)
 	case "delete":
 		return o.applyDHCP(cmd, api, scope, deleteStep("delete_reservation", item.ID, func(ctx context.Context) error {
-			return reservations.Delete(ctx, item.ID, o.writeOptions()...)
+			return api.deleteReservation(ctx, scope.id, item, o.writeOptions()...)
 		}))
 	default:
 		changes := dhcp.ReservationChanges{Name: changed(cmd, "name", input.name)}
@@ -153,7 +157,7 @@ func (o *options) existingReservation(cmd *cobra.Command, api *session, reservat
 			changes.MAC = bam.Set(ipam.MACReference{Address: mac})
 		}
 		return o.applyDHCP(cmd, api, scope, step{Action: "update_reservation", ObjectID: item.ID, Apply: func(ctx context.Context) (any, error) {
-			return reservations.Update(ctx, item.ID, changes, o.writeOptions()...)
+			return api.updateReservation(ctx, scope.id, item, changes, o.writeOptions()...)
 		}})
 	}
 }
@@ -166,7 +170,7 @@ func reserveAddress(network ipam.Network, ip netip.Addr) error {
 	return nil
 }
 
-func (o *options) addReservation(cmd *cobra.Command, api *session, reservations dhcp.Reservations, network ipam.Network, ip netip.Addr, input reservationInput) error {
+func (o *options) addReservation(cmd *cobra.Command, api *session, network ipam.Network, ip netip.Addr, input reservationInput) error {
 	if err := reserveAddress(network, ip); err != nil {
 		return err
 	}
@@ -190,7 +194,7 @@ func (o *options) addReservation(cmd *cobra.Command, api *session, reservations 
 		}
 		if current.MACAddress != nil && current.MACAddress.Address == mac &&
 			(current.State == ipam.StateDHCPAllocated || current.State == ipam.StateDHCPLeased) {
-			return o.planFixedBinding(cmd, api, networkScope(network), current, mac)
+			return o.planFixedBinding(cmd, api, networkScope(network), current, changed(cmd, "name", input.name))
 		}
 		if current.State != ipam.StateUnassigned && current.State != ipam.StateDHCPFree {
 			return errors.New("地址已分配。固化当前 MAC 时请省略 ip-assign 的 MAC 参数")
@@ -198,7 +202,7 @@ func (o *options) addReservation(cmd *cobra.Command, api *session, reservations 
 	}
 	spec := dhcp.ReservationSpec{Name: input.name, Address: ip, MAC: ipam.MACReference{Address: mac}}
 	return o.applyDHCP(cmd, api, networkScope(network), step{Action: "create_reservation", Detail: ip, Apply: func(ctx context.Context) (any, error) {
-		return reservations.Create(ctx, spec, o.writeOptions()...)
+		return api.createReservation(ctx, network.ID, spec, o.writeOptions()...)
 	}})
 }
 
@@ -221,7 +225,7 @@ func (o *options) fixReservation(cmd *cobra.Command, api *session, network ipam.
 	default:
 		return errors.New("当前地址状态无法转换为固定地址绑定")
 	}
-	return o.planFixedBinding(cmd, api, networkScope(network), item, item.MACAddress.Address)
+	return o.planFixedBinding(cmd, api, networkScope(network), item, bam.Field[string]{})
 }
 
 func (o *options) existingFixedBinding(cmd *cobra.Command, api *session, network ipam.Network, address ipam.Address) error {
@@ -237,14 +241,39 @@ func (o *options) showExistingBinding(cmd *cobra.Command, network ipam.Network, 
 	})
 }
 
-func (o *options) planFixedBinding(cmd *cobra.Command, api *session, scope dhcpScope, item ipam.Address, mac ipam.MAC) error {
-	ip := item.Address
-	changes := ipam.AddressChanges{State: bam.Set(ipam.StateDHCPReserved), MACAddress: bam.Set(ipam.MACReference{Address: mac})}
-	return o.applyDHCP(cmd, api, scope, step{Action: "fix_reservation", ObjectID: item.ID, Detail: ip, Apply: func(ctx context.Context) (any, error) {
-		result, err := ipam.New(api.client).GlobalAddresses().Update(ctx, item.ID, changes, o.writeOptions()...)
-		if err == nil && (result.ID != item.ID || result.Address != ip || result.State != ipam.StateDHCPReserved || result.MACAddress == nil || result.MACAddress.Address != mac) {
-			err = errors.New("BAM 返回的地址 ID、MAC 或固定绑定状态与预期不符")
+func (o *options) planFixedBinding(cmd *cobra.Command, api *session, scope dhcpScope, item ipam.Address, name bam.Field[string]) error {
+	mac := item.MACAddress.Address
+	changes := ipam.AddressChanges{
+		Name: name, State: bam.Set(ipam.StateDHCPReserved), MACAddress: bam.Set(ipam.MACReference{Address: mac}),
+	}
+	return o.applyDHCP(cmd, api, scope, step{Action: "fix_reservation", ObjectID: item.ID, Detail: item.Address, Apply: func(ctx context.Context) (any, error) {
+		addresses := bam.NewCollection[reservationDocument](api.client, "addresses")
+		result, err := updateDHCPItem(ctx, addresses, item.ID, func(doc bam.Document) error {
+			var current reservationDocument
+			if err := doc.Decode(&current); err != nil {
+				return err
+			}
+			if current.State != item.State || current.Configuration.ID != item.Configuration.ID ||
+				!api.belongsToParent(current.Configuration.ID, current.Links, "networks", scope.id) ||
+				!matchesBinding(current.Address, item.Address, mac) {
+				return errors.New("地址归属、分配状态或 MAC 已变化，请重新核对绑定")
+			}
+			return changes.Apply(doc)
+		}, o.writeOptions()...)
+		if err != nil {
+			return nil, err
 		}
-		return result, err
+		if result.State != ipam.StateDHCPReserved || !matchesBinding(result.Address, item.Address, mac) ||
+			!api.belongsToParent(result.Configuration.ID, result.Links, "networks", scope.id) {
+			return result.Address, errors.New("BAM 返回的地址、归属、MAC 或固定绑定状态与预期不符")
+		}
+		if wanted, set := name.Value(); set && result.Name != wanted {
+			return result.Address, errors.New("BAM 返回的固定绑定名称与计划不符")
+		}
+		return result.Address, nil
 	}})
+}
+
+func matchesBinding(item ipam.Address, ip netip.Addr, mac ipam.MAC) bool {
+	return item.Type == "IPv4Address" && item.Address == ip && item.MACAddress != nil && item.MACAddress.Address == mac
 }

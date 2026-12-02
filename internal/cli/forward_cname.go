@@ -126,6 +126,9 @@ func expandForwardCNAME(ctx context.Context, roots []domainTask, lookup cnameLoo
 			return nil, err
 		}
 		for i, targets := range edges {
+			if len(targets) == 0 {
+				continue
+			}
 			parent := tasks[first+i]
 			graph[parent.Name] = targets
 			for _, target := range targets {
@@ -143,7 +146,7 @@ func expandForwardCNAME(ctx context.Context, roots []domainTask, lookup cnameLoo
 		return nil, fmt.Errorf("CNAME 链存在循环，涉及 %s", cycle)
 	}
 	for i := range tasks {
-		tasks[i].CNAMEGroup = len(tasks) > len(roots)
+		tasks[i].CNAMEGroup = len(graph) != 0
 	}
 	return tasks, nil
 }

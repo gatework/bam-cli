@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -100,17 +101,42 @@ func TestBatchWaitsForDeploymentBeforeExplicitFlush(t *testing.T) {
 }
 
 func TestBlockedDryRunReportDescribesPreflight(t *testing.T) {
-	opts := options{dryRun: true}
-	rows := []domainTaskResult{{
-		Task: 1, Action: "record", Name: "app.example.test", State: "partial",
-		Error:  "BAM 已写入，合并部署暂停，请核对前序变更",
-		Result: changeResult{State: "partial", DeploymentBlocked: true},
-	}}
-	var out strings.Builder
-	if err := opts.writeBatchReport(&out, rows, 0, 1, 0); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(out.String(), "预检未完成") || strings.Contains(out.String(), "已写入") {
-		t.Fatalf("blocked preview: %s", &out)
+	t.Parallel()
+	for _, tt := range []struct{ json, noDeploy bool }{{}, {json: true}, {json: true, noDeploy: true}} {
+		cmd := &cobra.Command{Use: "batch"}
+		cmd.SetContext(t.Context())
+		var out strings.Builder
+		cmd.SetOut(&out)
+		opts := options{quiet: true, dryRun: true, json: tt.json, noDeploy: tt.noDeploy}
+		tasks := []domainTask{
+			{Action: "record", Name: "app.example.test"},
+			{Action: "forward", Name: "alias.example.test", CNAMEGroup: true},
+			{Action: "flush", Name: "app.example.test"},
+		}
+		flushed := false
+		err := opts.runDomainBatch(cmd, tasks, &commandSession{}, func(task domainTask, opts *options) error {
+			switch task.Action {
+			case "forward":
+				return errors.New("CNAME preflight failed")
+			case "flush":
+				flushed = true
+			default:
+				opts.capture(changeResult{State: "planned", Targets: []deploymentTarget{{ServerID: 20}}})
+			}
+			return nil
+		})
+		if err == nil || flushed != tt.noDeploy || strings.Contains(out.String(), "已写入") {
+			t.Fatalf("json=%t no-deploy=%t: flush=%t, err=%v, report=%s", tt.json, tt.noDeploy, flushed, err, &out)
+		}
+		if !tt.noDeploy && !strings.Contains(out.String(), "预检未完成") {
+			t.Errorf("missing blocked preview: %s", &out)
+		}
+		if tt.json && !tt.noDeploy {
+			var doc struct{ Result []domainTaskResult }
+			if err := json.Unmarshal([]byte(out.String()), &doc); err != nil || len(doc.Result) != len(tasks) ||
+				doc.Result[0].State != "planned" || doc.Result[2].State != "not_started" {
+				t.Fatalf("unexpected preview receipts: %s", &out)
+			}
+		}
 	}
 }

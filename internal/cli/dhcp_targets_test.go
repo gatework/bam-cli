@@ -61,8 +61,6 @@ func mockDHCPTargets(t *testing.T, overrides map[string]string, reject string) (
 		"POST /blocks/5/networks":             dhcpNetwork,
 		"PUT /networks/61":                    dhcpNetwork,
 		"DELETE /networks/61":                 "",
-		"POST /networks/61/ranges":            dhcpPool,
-		"PUT /ranges/62":                      dhcpPool,
 		"DELETE /ranges/62":                   "",
 		"POST /networks/61/deploymentOptions": `{"id":63,"type":"DHCPv4ClientOption"}`,
 		"POST /networks/61/addresses":         `{"id":64,"type":"IPv4Address","address":"192.0.2.40","state":"DHCP_RESERVED"}`,
@@ -97,6 +95,12 @@ func mockDHCPTargets(t *testing.T, overrides map[string]string, reject string) (
 		}
 		calls = append(calls, route)
 		response, ok := responses[route]
+		if !ok && (route == "POST /networks/61/ranges" || route == "PUT /ranges/62") {
+			result := readObject(t, r)
+			result["id"] = json.RawMessage("62")
+			sendObject(t, w, result)
+			return
+		}
 		if !ok {
 			t.Errorf("unexpected request %s", route)
 			w.WriteHeader(http.StatusNotFound)
@@ -117,6 +121,98 @@ func mockDHCPTargets(t *testing.T, overrides map[string]string, reject string) (
 
 func writeCalls(calls []string) []string {
 	return slices.DeleteFunc(slices.Clone(calls), func(call string) bool { return strings.HasPrefix(call, "GET ") })
+}
+
+func TestDHCPRangeAndGatewayPreflight(t *testing.T) {
+	const routers = `{"id":65,"type":"DHCPv4ClientOption","serverScope":{"id":201},"code":3,"value":["192.0.2.30"]}`
+	rawUpdate := []string{"dhcp", "range", "update", "62", "--network", dhcpCIDR, "--start", "192.0.2.11", "--end", "192.0.2.31"}
+	for _, tc := range []struct {
+		name   string
+		args   []string
+		pools  string
+		wanted string
+	}{
+		{"server router survives local gateway change",
+			[]string{"dhcp-pool", "update", dhcpCIDR, "--gateway", "192.0.2.253", "--start", "192.0.2.11", "--end", "192.0.2.31"},
+			dhcpPool, "网关"},
+		{"native range update keeps server router", rawUpdate, dhcpPool, "网关"},
+		{"native range add keeps server router",
+			[]string{"dhcp", "range", "add", dhcpCIDR, "--start", "192.0.2.25", "--end", "192.0.2.32"},
+			dhcpPool, "网关"},
+		{"native resize keeps exclusions", []string{
+			"dhcp", "range", "update", "62", "--network", dhcpCIDR, "--start", "192.0.2.11", "--end", "192.0.2.20",
+		},
+			strings.Replace(dhcpPool, `"id":62`, `"id":62,"exclusionRanges":["192.0.2.10"]`, 1), "排除"},
+		{"network gateway cannot occupy dynamic pool",
+			[]string{"ipam", "network", "update", dhcpCIDR, "--gateway", "192.0.2.15"}, dhcpPool, "地址池"},
+		{"foreign pool in child collection",
+			[]string{"dhcp", "range", "delete", "62", "--network", dhcpCIDR},
+			strings.Replace(dhcpPool, `"id":62`, `"id":62,"configuration":{"id":2}`, 1), "归属"},
+		{"pool pointing to another network",
+			[]string{"dhcp", "range", "delete", "62", "--network", dhcpCIDR},
+			strings.Replace(dhcpPool, `"id":62`, `"id":62,"_links":{"up":{"href":"/api/v2/networks/66"}}`, 1), "归属"},
+		{"equivalent named pool requires matching name",
+			[]string{"dhcp", "range", "add", dhcpCIDR, "--start", "192.0.2.10", "--end", "192.0.2.20", "--name", "different"},
+			strings.Replace(dhcpPool, "-", " - ", 1), "名称"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reads := map[string]string{
+				"GET /networks/61/ranges":            resourcePage(tc.pools),
+				"GET /networks/61/deploymentOptions": resourcePage(routers),
+			}
+			path, calls := mockDHCPTargets(t, reads, "")
+			code, out, errs := invoke(t, path, append(tc.args, "--no-deploy")...)
+			if writes := writeCalls(calls()); code == 0 || !strings.Contains(errs, tc.wanted) || len(writes) != 0 {
+				t.Errorf("exit %d, writes %v, result %s, stderr %s", code, writes, out, errs)
+			}
+		})
+	}
+}
+
+func TestDHCPRechecksGloballyAddressedItems(t *testing.T) {
+	const otherNetwork = `"_links":{"up":{"href":"/api/v2/networks/66"}}`
+	const reserved = `{"id":64,"type":"IPv4Address","state":"DHCP_RESERVED","configuration":{"id":1},"address":"192.0.2.40"}`
+	binding := strings.Replace(reserved, `"id":64`, `"id":64,"macAddress":{"id":4,"address":"02:00:00:00:00:40"}`, 1)
+	option := `{"id":64,"type":"DHCPv4ClientOption","code":6,"value":["192.0.2.53"]}`
+	for _, tc := range []struct {
+		name  string
+		args  []string
+		reads map[string]string
+	}{
+		{"reservation moved before delete", []string{"dhcp", "reservation", "delete", "192.0.2.40"}, map[string]string{
+			"GET /networks/61/addresses": resourcePage(reserved),
+			"GET /addresses/64":          strings.Replace(reserved, `"id":64`, `"id":64,`+otherNetwork, 1),
+			"DELETE /addresses/64":       "",
+		}},
+		{"reservation IP changed before update", []string{"dhcp", "reservation", "update", "192.0.2.40", "--name", "workstation"}, map[string]string{
+			"GET /networks/61/addresses": resourcePage(reserved),
+			"GET /addresses/64":          strings.Replace(reserved, "192.0.2.40", "192.0.2.41", 1),
+			"PUT /addresses/64":          reserved,
+		}},
+		{"same IP bound to another client before delete", []string{"dhcp", "reservation", "delete", "192.0.2.40"}, map[string]string{
+			"GET /networks/61/addresses": resourcePage(binding),
+			"GET /addresses/64":          strings.Replace(binding, "00:40", "00:41", 1),
+			"DELETE /addresses/64":       "",
+		}},
+		{"range moved before deletion", []string{"dhcp", "range", "delete", "62", "--network", dhcpCIDR},
+			map[string]string{"GET /ranges/62": strings.Replace(dhcpPool, `"id":62`, `"id":62,`+otherNetwork, 1)}},
+		{"new exclusion before resize", []string{"dhcp-pool", "update", dhcpCIDR, "--start", "192.0.2.11", "--end", "192.0.2.20"},
+			map[string]string{"GET /ranges/62": strings.Replace(dhcpPool, `"id":62`, `"id":62,"exclusionRanges":["192.0.2.10"]`, 1)}},
+		{"option moved before update", []string{"dhcp-pool", "update", dhcpCIDR, "--dns", "192.0.2.54"},
+			map[string]string{
+				"GET /networks/61/deploymentOptions": resourcePage(option),
+				"GET /deploymentOptions/64":          strings.Replace(option, `"id":64`, `"id":64,`+otherNetwork, 1),
+				"PUT /deploymentOptions/64":          option,
+			}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path, calls := mockDHCPTargets(t, tc.reads, "")
+			code, out, errs := invoke(t, path, append(tc.args, "--no-deploy")...)
+			if writes := writeCalls(calls()); code != 1 || len(writes) != 0 || !strings.Contains(out, `"state":"not_started"`) {
+				t.Errorf("exit %d, writes %v, result %s, stderr %s", code, writes, out, errs)
+			}
+		})
+	}
 }
 
 type dhcpDeploymentRow struct {
