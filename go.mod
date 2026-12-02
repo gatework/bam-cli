@@ -5,8 +5,8 @@ go 1.26.0
 require (
 	github.com/gatework/bam v0.4.2-0.20261201231005-8b377b21d36f
 	github.com/gatework/expect v0.5.1-0.20261201231008-60c07e84b8aa
-	github.com/gatework/net-connector v0.15.2-0.20261201231634-050048a1fd74
-	github.com/gatework/netops v0.15.1-0.20261201231603-bbf28f6b2136
+	github.com/gatework/net-connector v0.15.2-0.20261202022244-34057d6c8f95
+	github.com/gatework/netops v0.15.1-0.20261202022122-35d169ddf03f
 	github.com/gliderlabs/ssh v0.3.8
 	github.com/miekg/dns v1.1.73
 	github.com/muesli/cancelreader v0.2.2

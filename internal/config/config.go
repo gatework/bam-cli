@@ -116,6 +116,14 @@ func Load(ctx context.Context, path string) (Settings, string, error) {
 }
 
 func checkKnownHostsPaths(strict, proxy string) error {
+	strict, err := filepath.Abs(strict)
+	if err != nil {
+		return err
+	}
+	proxy, err = filepath.Abs(proxy)
+	if err != nil {
+		return err
+	}
 	strictInfo, err := knownHostsInfo(strict)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
