@@ -2,6 +2,17 @@
 
 `bam` 是用于运维 BlueCat Address Manager（BAM）和 DNS/DHCP Server（BDDS）的独立 Go 程序。BAM 以 9.6 REST v2 为基线，构建需要 Go 1.26 或以上版本。
 
+从 [GitHub Releases](https://github.com/gatework/bam-cli/releases) 下载对应 macOS 或 Linux、amd64 或 arm64 的压缩包和 `SHA256SUMS`。解压前用 `sha256sum --ignore-missing -c SHA256SUMS`（Linux）或 `shasum -a 256`（macOS，逐项比对）核对文件。压缩包包含 `bam` 和配置示例。
+
+也可以用 Go 安装指定版本。
+
+```sh
+go install github.com/gatework/bam-cli/cmd/bam@v0.1.0
+bam --version
+```
+
+从源码构建并检查示例配置。
+
 ```sh
 make build
 bin/bam --help
@@ -12,7 +23,7 @@ bin/bam --config bam.example.yml config check
 将配置示例复制到 `~/.gatework/bam.yml`，按实际环境填写服务器、视图和资源 ID。显式 `--config` 优先于 `BAM_CONFIG` 和默认路径。CA 证书、SSH 密钥和 `known_hosts` 的相对路径从配置文件所在目录解析。
 
 - **BAM REST API。** 设置 `BAM_PASSWORD`、`BAM_API_TOKEN`（REST v2 API 令牌）或 `BAM_BEARER_TOKEN` 中的一项。三项都为空时，读取私有配置中的 `bam.password`。密码和 API 令牌认证都需要 `bam.username`。BAM 使用内部 CA 时，用 `bam.ca_file` 指定 CA 证书，并确保访问地址与服务端证书匹配。 原 Ruby 使用内网 HTTP 时，可显式设置 `bam.url: http://<BAM地址>`。HTTP 会以明文发送认证请求。
-- **BDDS SSH。** 可用 `ssh.identity_file` 指定密钥，密钥口令通过 `BAM_SSH_PASSPHRASE` 传入。也可用 `BAM_SSH_PASSWORD` 或 `ssh.password`，环境变量优先。交互终端在缺少凭据时提示一次并隐藏输入。非交互、`--json` 和 `--quiet` 调用需要预先配置凭据。普通目标的主机密钥须先核验并加入 `known_hosts`。受控代理端点可列入 `ssh.proxy_hosts`，连接时自动登记或更新指纹，写入配置目录下的 `bam-proxy.known_hosts`。此模式信任代理路径提供的主机密钥，dry-run 也会建立 SSH 连接并更新该专用文件。
+- **BDDS SSH。** 可用 `ssh.identity_file` 指定密钥，密钥口令通过 `BAM_SSH_PASSPHRASE` 传入。也可用 `BAM_SSH_PASSWORD` 或 `ssh.password`，环境变量优先。交互终端在缺少凭据时提示一次并隐藏输入。非交互、`--json` 和 `--quiet` 调用需要预先配置凭据。普通目标的主机密钥须先核验并加入 `known_hosts`。受控代理端点可列入 `ssh.proxy_hosts`，连接时自动登记或更新指纹，写入配置目录下的 `bam-proxy.known_hosts`。该文件须与常规 `known_hosts` 分开。配置检查会识别目录别名、已有硬链接和悬空符号链接。尚未创建的文件若位于同一目录，名称须能在忽略大小写时区分。此模式信任代理路径提供的主机密钥，dry-run 也会建立 SSH 连接并更新该专用文件。
 - **配置权限。** 含密码的配置文件应设为 `0600`。`bam config show` 会隐藏两类密码字段。
 
 ## 常用操作
@@ -36,15 +47,15 @@ bam dhcp-pool update 192.0.2.0/24 --gateway 192.0.2.254 --dns 10.250.101.243,192
 bam deploy dhcp --network 192.0.2.0/24 --dry-run
 ```
 
-- **查询与固化。** 按 IPv4 查询时可用 `--detail` 查看网段利用率和租约。按 MAC 查询列出关联 IP 和各自分配状态。`ip-assign` 默认固化 BAM 当前记录的 MAC。显式传入 MAC 可绑定空闲 IP 或固化同 MAC 的租约。已有固定绑定时显示当前终端信息，加 `--detail` 查看网段利用率及租约详情。
-- **DNS 查询与转发。** 直接传域名查看本地记录和转发服务器。结果显示 BAM 视图名称和 ID。有直接记录或同名区域转发配置时，默认聚焦这些视图。用 `--detail` 查看所有选定视图、继承配置、区域 ID、记录 ID 和 TTL。域名没有直接记录或转发角色时，结果会列出 BAM 返回的区域、视图或配置级转发选项及其来源。转发默认国内，国际加 `--profile global`。带客户端匹配规则的视图会显示标记。加 `--client-matches` 可按配置顺序展开完整规则，JSON 结果也保留这些规则。
+- **查询与固化。** 按 IPv4 查询时可用 `--detail` 查看网段利用率和租约。按 MAC 查询列出关联 IP 和各自分配状态。`ip-assign` 默认固化 BAM 当前记录的 MAC。显式传入 MAC 可绑定空闲 IP 或固化同 MAC 的租约。固化前会再次核对 IP、MAC 和分配状态，租约已变化时会停止该项写入。已有固定绑定时显示当前终端信息，加 `--detail` 查看网段利用率及租约详情。
+- **DNS 查询与转发。** 直接传域名查看本地记录和转发服务器。结果显示 BAM 视图名称和 ID。批量查询按实际所属区域读取记录。部分请求或后续分页失败时，命令以非零状态退出，保留已读记录，并标明哪些域名未查全。有直接记录或同名区域转发配置时，默认聚焦这些视图。用 `--detail` 查看所有选定视图、继承配置、区域 ID、记录 ID 和 TTL。域名没有直接记录或转发角色时，结果会列出 BAM 返回的区域、视图或配置级转发选项及其来源。转发默认国内，国际加 `--profile global`。带客户端匹配规则的视图会显示标记。加 `--client-matches` 可按配置顺序展开完整规则，JSON 结果也保留这些规则。
 - **DNS 视图。** 日常域名查询、`bam dns` 记录设置和 `bam forward` 省略范围时使用 `dns.view_groups.production`，未配置该组时使用 `dns.default_view`。指定范围时，`--view` 接受正整数 ID，`--view-group` 接受已配置的非空组名，两者互斥。多视图写入会先核对每个视图的归属和变更步骤。按资源 ID 操作的单视图命令仍使用其默认视图。
 - **A 与 CNAME。** A 默认向所属权威区域补充新值。上级是转发区域且目标域名尚无记录时，会为该域名单独创建强解析。加 `--replace` 替换同名 IPv4 值，加 `--override` 使用 Ruby 同名独立区域强解析。`--ttl` 显式设置秒数。CNAME 按域名关联同视图的 Host，外部目标使用 `--cname <域名> --external`。Ruby 旧 Generic A 可继续维护，CNAME 需要 BAM 可关联的 Host。
 - **查找 BDDS。** `bam bdds` 列出当前 BAM 配置托管的设备，显示名称、管理 IP、服务 IP、服务器 ID 和接口 ID。`bam bdds --detail` 同时列出接口名称及 xHA 物理成员。给池分配角色时选择单机或 xHA 逻辑服务器，命令会解析出网络接口。脚本使用 `bam bdds --json --quiet`。
-- **DHCP。** 直接传 CIDR 或使用 `show` 查看地址池。`add` 可开通网段和池，`update` 用于修改现有网段的网关和 DNS 或调整池范围。网段有多个池时，用 `--range-id` 指定要调整范围的池。新网段默认网关为最后一个可用地址，默认 DNS 为 `10.250.101.243`。现有网段省略参数时沿用已有设置。显式网关更新网段网关和 Option 3，显式 DNS 更新网段 Option 6。池级覆盖继续生效。没有现成池时按 Ruby 范围开通，可用 `--start` 和 `--end` 手工指定。
+- **DHCP。** 直接传 CIDR 或使用 `show` 查看地址池。`add` 可开通网段和池，`update` 用于修改现有网段的网关和 DNS 或调整池范围。网段有多个池时，用 `--range-id` 指定要调整范围的池。新网段默认网关为最后一个可用地址，默认 DNS 为 `10.250.101.243`。现有网段省略参数时沿用已有设置。显式网关更新网段网关和 Option 3，显式 DNS 更新网段 Option 6。池级覆盖继续生效。调整池范围时，已有排除地址必须保留在池内，并须避开网段及服务器专用 Option 3 的网关。没有现成池时按 Ruby 范围开通，可用 `--start` 和 `--end` 手工指定。
 - **指定 DHCP 服务器。** 池由网段的 DHCP 部署角色决定在哪台 BDDS 提供服务。已有本地或继承的角色时，`add` 和 `update` 自动沿用主服务器及其故障转移配置。缺少角色时，用 `--server` 指定清单中的名称、管理 IP、服务 IP 或服务器 ID，命令只在当前网段创建 `PRIMARY` 角色。现有地址池也可单独运行 `bam dhcp-pool update 192.0.2.0/24 --server bdds-a --dry-run` 补角色。显式 `NONE` 或与所选主服务器冲突时，命令会在写入前说明原因。`--dns` 设置发给 DHCP 客户端的 DNS 地址（Option 6）。
 - **部署。** 变更写入成功后自动提交 DNS 或 DHCPv4 部署。地址池、固定绑定和 IPAM 网段变更按网段的 DHCP 角色选择主节点和故障转移节点。网段未单独设置角色时，沿 BAM 的父地址块查找最近的角色。用 `--dry-run` 预览角色、拟执行的变更和部署目标。用 `--no-deploy` 将变更保存在 BAM，稍后再部署。两项一起使用时只预览保存计划。
-- **核对与补交。** 已用 `--no-deploy` 保存角色和地址池时，运行 `bam deploy dhcp --network 192.0.2.0/24 --dry-run` 核对负责该网段的设备，确认后去掉 `--dry-run` 提交。也可用 `bam deploy dhcp --server-id 42` 指定设备。两种方式都在选中设备上部署完整的 DHCPv4 服务。加 `--wait` 等待终态，或用 `bam deploy status <任务ID>` 查询已提交的任务。
+- **核对与补交。** 已用 `--no-deploy` 保存角色和地址池时，运行 `bam deploy dhcp --network 192.0.2.0/24 --dry-run` 核对负责该网段的设备，确认后去掉 `--dry-run` 提交。也可用 `bam deploy dhcp --server-id 42` 指定设备。两种方式都在选中设备上部署完整的 DHCPv4 服务。加 `--wait` 时会逐轮查询各台服务器，遇到中断也会保留各自最近确认的任务状态。如果多台服务器返回同一个任务 ID，回执会标为 `unconfirmed`，其余任务继续等待。可用 `bam deploy status <任务ID>` 查询已提交的任务。
 
 `bam dns` 和 `bam dhcp-pool add/update` 的 `--dry-run` 显示当前配置与计划值的差异。替换 A 记录时会列出新增和移除的地址。多个视图的当前值、计划值和附带操作相同时，合并展示一次。修改地址池时可分别核对网段网关、DHCP 下发网关、DNS 服务器顺序和池范围。加 `--detail` 可查看完整前后值、执行步骤和已有资源 ID。
 
@@ -83,7 +94,7 @@ tasks:
 - `--force` 或清单中的 `force: true` 会先删除精确匹配的区域（含原有内容），再创建区域及目标配置。先用 `--dry-run` 查看删除范围和重建步骤。删除和重建由多次 BAM 请求完成，重建失败时用逐步结果确认现场状态。
 - 批量 DNS 配置逐项写入，连续的 DNS 变更合并部署，每台服务器提交一次。部分写入、待审批或结果未确认会暂停本批后续自动部署。逐项结果保留已执行的步骤和任务编号。
 - 缓存仅由显式的 `flush` 操作刷新。混合清单执行到刷新项时会先部署前段 DNS 变更，确认部署成功后再检查缓存节点。`--no-deploy` 可直接按清单执行显式刷新，DNS 变更留在 BAM。
-- `flush` 仅刷新指定域名。省略 `--server` 或清单中的 `servers` 时使用配置中的服务器。程序核对主机密钥和 HA 状态，在符合条件的服务器上执行 `rndc flushname`。`--dry-run` 只做预检。单台服务器的超时可通过 `--host-timeout` 调整。用 `ssh.host_names` 为连接 IP 或 IP:端口标注设备名称，进度和结果会同时显示名称与连接地址。
+- `flush` 仅刷新指定域名。省略 `--server` 或清单中的 `servers` 时使用配置中的服务器。清单显式填写 `servers: []` 或 `servers: null` 会将该项标记为 `invalid`。程序核对主机密钥和 HA 状态，在符合条件的服务器上执行 `rndc flushname`。`--dry-run` 只做预检。单台服务器的超时可通过 `--host-timeout` 调整。用 `ssh.host_names` 为连接 IP 或 IP:端口标注设备名称，进度和结果会同时显示名称与连接地址。
 - 批量 JSON 为任务数组，每项包含域名、操作、状态和适用的变更步骤或服务器结果。中断后尚未执行的任务标记为 `not_started`。
 
 脚本使用 `--json --quiet` 获取带 `schema`、`generated` 和 `result` 的 JSON 文档，例如 `bam dns lookup` 的模式为 `bam.dns.lookup.v1`。`--format json` 与 `--json` 等价，`--format text` 使用原有中文报告。`--quiet` 隐藏执行进度和交互提示。

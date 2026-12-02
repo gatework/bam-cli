@@ -2,6 +2,7 @@ package cli_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -23,12 +24,27 @@ func TestBatchReportsInvalidItemsAndContinues(t *testing.T) {
 		t.Fatal(err)
 	}
 	list := filepath.Join(dir, "tasks.yml")
-	if err := os.WriteFile(list, []byte("tasks:\n  - {action: forward, name: invalid, profile: local}\n  - {action: flush, name: cache.example.test}\n"), 0o600); err != nil {
+	const manifest = `tasks:
+  - {action: forward, name: invalid, profile: local}
+  - {action: flush, name: empty.example.test, servers: []}
+  - {action: flush, name: null.example.test, servers: null}
+  - {action: flush, name: cache.example.test}
+`
+	if err := os.WriteFile(list, []byte(manifest), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	status, output, stderr := invoke(t, config, "batch", list, "--dry-run")
 	if status != 1 || !strings.Contains(output, "cache.example.test") || !strings.Contains(output, "请设置 BAM_SSH_PASSWORD") || !strings.Contains(output, `"state":"invalid"`) {
 		t.Fatalf("exit %d, stdout %q, stderr %q", status, output, stderr)
+	}
+	var rows []struct{ State, Error string }
+	if err := json.Unmarshal([]byte(output), &rows); err != nil || len(rows) != 4 {
+		t.Fatalf("unexpected batch report: %s", output)
+	}
+	for _, row := range rows[1:3] {
+		if row.State != "invalid" || !strings.Contains(row.Error, "servers") {
+			t.Errorf("explicit empty target list reached cache authentication: %+v", row)
+		}
 	}
 }
 

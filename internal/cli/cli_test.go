@@ -148,12 +148,14 @@ func TestCacheFlushRejectsMissingCredentialBeforeStartingHosts(t *testing.T) {
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	var stdout, stderr bytes.Buffer
-	args := []string{"--config", path, "dns", "cache", "flush", "oa.example.test"}
-	code := cli.Run(t.Context(), args, &stdout, &stderr)
-	if code != 2 || stdout.Len() != 0 || strings.Contains(stderr.String(), "正在检查缓存服务器") ||
-		!strings.Contains(stderr.String(), "请设置 BAM_SSH_PASSWORD") {
-		t.Fatalf("exit %d, stdout %q, stderr %q", code, stdout.String(), stderr.String())
+	for _, names := range [][]string{{"oa.example.test"}, {"oa.example.test", "api.example.test"}} {
+		var stdout, stderr bytes.Buffer
+		args := append([]string{"--config", path, "dns", "cache", "flush"}, names...)
+		code := cli.Run(t.Context(), args, &stdout, &stderr)
+		if code != 2 || stdout.Len() != 0 || strings.Contains(stderr.String(), "正在检查缓存服务器") ||
+			!strings.Contains(stderr.String(), "请设置 BAM_SSH_PASSWORD") {
+			t.Fatalf("%v: exit %d, stdout %q, stderr %q", names, code, stdout.String(), stderr.String())
+		}
 	}
 }
 

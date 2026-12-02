@@ -100,19 +100,63 @@ func Load(ctx context.Context, path string) (Settings, string, error) {
 	}
 	base := filepath.Dir(path)
 	settings.BAM.CAFile = bootstrap.ResolvePath(settings.BAM.CAFile, base, home)
+	settings.SSH.IdentityFile = bootstrap.ResolvePath(settings.SSH.IdentityFile, base, home)
+	settings.SSH.KnownHosts = bootstrap.ResolvePath(settings.SSH.KnownHosts, base, home)
 	if len(settings.SSH.ProxyHosts) > 0 {
 		settings.SSH.ProxyKnownHosts = filepath.Join(base, "bam-proxy.known_hosts")
 		strictPath := settings.SSH.KnownHosts
 		if strictPath == "" {
 			strictPath = filepath.Join(home, ".ssh", "known_hosts")
 		}
-		if strictPath == settings.SSH.ProxyKnownHosts {
+		same, err := sameFilePath(strictPath, settings.SSH.ProxyKnownHosts)
+		if err != nil {
+			return Settings{}, path, fmt.Errorf("核对 SSH 指纹文件：%w", err)
+		}
+		if same {
 			return Settings{}, path, errors.New("代理指纹文件必须与常规 known_hosts 分开")
 		}
 	}
-	settings.SSH.IdentityFile = bootstrap.ResolvePath(settings.SSH.IdentityFile, base, home)
-	settings.SSH.KnownHosts = bootstrap.ResolvePath(settings.SSH.KnownHosts, base, home)
 	return settings, path, nil
+}
+
+// sameFilePath compares existing files by identity. Before creation, compare
+// their nearest existing directories by identity and the remaining components.
+func sameFilePath(first, second string) (bool, error) {
+	left, leftTail, err := existingPrefix(first)
+	if err != nil {
+		return false, err
+	}
+	right, rightTail, err := existingPrefix(second)
+	if err != nil {
+		return false, err
+	}
+	// A missing fingerprint filename must also be distinct on filesystems
+	// with case-insensitive lookup. Existing files both have the relative tail ".".
+	return os.SameFile(left, right) && strings.EqualFold(leftTail, rightTail), nil
+}
+
+func existingPrefix(path string) (os.FileInfo, string, error) {
+	full, err := filepath.Abs(path)
+	if err != nil {
+		return nil, "", err
+	}
+	for prefix := full; ; prefix = filepath.Dir(prefix) {
+		info, err := os.Stat(prefix)
+		if err == nil {
+			tail, err := filepath.Rel(prefix, full)
+			return info, tail, err
+		}
+		if !errors.Is(err, os.ErrNotExist) || prefix == filepath.Dir(prefix) {
+			return nil, "", err
+		}
+		// A missing component can be created later. A dangling link already
+		// chooses a different destination and cannot be treated as missing.
+		if _, linkErr := os.Lstat(prefix); linkErr == nil {
+			return nil, "", fmt.Errorf("指纹路径中存在悬空符号链接 %q", prefix)
+		} else if !errors.Is(linkErr, os.ErrNotExist) {
+			return nil, "", linkErr
+		}
+	}
 }
 
 func decode(body []byte) (Settings, error) {

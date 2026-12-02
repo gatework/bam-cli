@@ -101,6 +101,28 @@ func TestPoolPreviewUsesTheRangeAfterGatewayExclusion(t *testing.T) {
 	}
 }
 
+func TestPoolRangeRequiresReadableEffectiveRouters(t *testing.T) {
+	for _, value := range []string{"null", `["2001:db8::1"]`, `[null]`} {
+		t.Run(value, func(t *testing.T) {
+			badRouter := strings.Replace(previewRouters, `["192.0.2.253"]`, value, 1)
+			path, calls := mockDHCPTargets(t, map[string]string{
+				"GET /networks/61/deploymentOptions": resourcePage(badRouter),
+			}, "")
+			args := []string{"dhcp-pool", "update", dhcpCIDR, "--start", "192.0.2.10", "--end", "192.0.2.30", "--no-deploy"}
+			for _, flags := range [][]string{{"--dry-run"}, nil} {
+				code, out, errs := invoke(t, path, slices.Concat(args, flags)...)
+				if code != 1 || out != "" || !strings.Contains(errs, "网关") || len(writeCalls(calls())) != 0 {
+					t.Fatalf("flags %v, exit %d, requests %v, result %s, stderr %s", flags, code, calls(), out, errs)
+				}
+			}
+			code, out, errs := invokeHuman(t, path, "dhcp-pool", "update", dhcpCIDR, "--dns", "192.0.2.53", "--no-deploy", "--dry-run", "--detail")
+			if code != 0 || errs != "" || !strings.Contains(out, "BAM 选项值无法识别") || !strings.Contains(out, "192.0.2.53") {
+				t.Fatalf("DNS-only preview exit %d, result %s, stderr %s", code, out, errs)
+			}
+		})
+	}
+}
+
 func TestPoolPreviewIdempotentAddFocusesOnMatchingRange(t *testing.T) {
 	path, calls := mockDHCPTargets(t, map[string]string{
 		"GET /networks/61/ranges": resourcePage(dhcpPool, secondPool),

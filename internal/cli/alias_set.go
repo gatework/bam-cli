@@ -37,7 +37,7 @@ func (r recordSet) planAlias(ctx context.Context, api *session, o *options, zone
 		return append(steps, step{Action: "create_record", Detail: detail, Apply: func(ctx context.Context) (any, error) {
 			spec := detail
 			spec.LinkedRecord = *target
-			return dns.New(api.client).Records(zone.ID).Create(ctx, spec, o.writeOptions()...)
+			return createDNSRecord(ctx, api.client, o, zone, name, spec)
 		}}), nil
 	}
 	linked, ok := old.Details.(*dns.AliasDetails)
@@ -56,7 +56,7 @@ func (r recordSet) planAlias(ctx context.Context, api *session, o *options, zone
 		if !sameTarget {
 			changes.LinkedRecord = bam.Set(*target)
 		}
-		return dns.New(api.client).Records(zone.ID).Update(ctx, old.ID, changes, o.writeOptions()...)
+		return api.updateRecord(ctx, zone, *old, changes, o.writeOptions())
 	}}), nil
 }
 
@@ -67,7 +67,7 @@ func (r recordSet) aliasTarget(ctx context.Context, api *session, o *options, vi
 		return nil, nil, err
 	}
 	if err == nil {
-		rows, err := ownerRecords(ctx, api, zone.ID, r.cname)
+		rows, err := ownerRecords(ctx, api, zone, r.cname)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -86,10 +86,12 @@ func (r recordSet) aliasTarget(ctx context.Context, api *session, o *options, vi
 	if err != nil {
 		return nil, nil, err
 	}
-	if external.ID <= 0 || external.View.ID != 0 && external.View.ID != view {
+	if external.ID <= 0 || external.View.ID != 0 && external.View.ID != view ||
+		external.Configuration.ID != 0 && external.Configuration.ID != api.settings.BAM.ConfigurationID {
 		return nil, nil, errors.New("外部 Host 区域不属于当前视图")
 	}
-	rows, err := ownerRecords(ctx, api, external.ID, r.cname)
+	external.View.ID = view
+	rows, err := ownerRecords(ctx, api, external, r.cname)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -104,9 +106,7 @@ func (r recordSet) aliasTarget(ctx context.Context, api *session, o *options, vi
 	spec := dns.ExternalHostRecordSpec{Name: r.cname}
 	steps := []step{{Action: "create_external_host", Detail: spec, Apply: func(ctx context.Context) (any, error) {
 		row, err := client.Records(external.ID).Create(ctx, spec, o.writeOptions()...)
-		if err == nil && row.ID <= 0 {
-			err = errors.New("BAM 未返回外部 Host 的 ID")
-		}
+		row, err = verifyCreatedRecord(row, r.cname, err)
 		if err == nil {
 			target = dns.RecordTarget{ID: row.ID, Type: dns.External}
 		}

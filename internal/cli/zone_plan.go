@@ -3,44 +3,60 @@ package cli
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/gatework/bam"
+	"github.com/gatework/bam-cli/internal/workflow"
 	"github.com/gatework/bam/dns"
 )
 
-func inspectZone(ctx context.Context, client *bam.Client, zone dns.Zone) (zoneInspection, error) {
-	return inspectChildren(ctx, client, zone, map[int64]bool{})
+func (api *session) inspectZone(ctx context.Context, zone dns.Zone) (zoneInspection, error) {
+	return api.inspectChildren(ctx, zone, map[int64]bool{})
 }
 
-func inspectChildren(ctx context.Context, client *bam.Client, zone dns.Zone, seen map[int64]bool) (zoneInspection, error) {
+func (api *session) inspectChildren(ctx context.Context, zone dns.Zone, seen map[int64]bool) (zoneInspection, error) {
 	data := zoneInspection{Zone: zone}
 	if zone.ID <= 0 || seen[zone.ID] {
 		return data, errors.New("DNS 区域层级包含无效或重复的 ID")
 	}
 	seen[zone.ID] = true
-	dnsClient := dns.New(client)
+	dnsClient := dns.New(api.client)
 	var err error
 	data.Records, err = collect(dnsClient.Records(zone.ID).All(ctx, bam.ListOptions{}))
 	if err != nil {
 		return data, err
 	}
-	data.Roles, err = zoneRoles(ctx, client, zone.ID)
+	data.Roles, err = api.zoneRoles(ctx, zone)
 	if err != nil {
 		return data, err
 	}
-	data.Options, err = collect(dnsClient.ZoneOptions(zone.ID).All(ctx, bam.ListOptions{}))
-	if err != nil {
-		return data, err
+	scope := forwardingScope{Kind: "zones", ID: zone.ID}
+	options := bam.ChildCollection[dnsOptionDocument](api.client, scope.Kind, scope.ID, "deploymentOptions")
+	for option, err := range options.All(ctx, bam.ListOptions{Where: bam.Match("type", "DNSOption")}) {
+		if err != nil {
+			return data, err
+		}
+		if option.Type != "DNSOption" {
+			continue
+		}
+		source, err := option.source(api, scope, zone.View.ID)
+		if err != nil {
+			return data, err
+		}
+		if source == scope {
+			data.Options = append(data.Options, option.Option)
+		}
 	}
-	for child, err := range bam.ChildCollection[dns.Zone](client, "zones", zone.ID, "zones").All(ctx, bam.ListOptions{}) {
+	for child, err := range bam.ChildCollection[dns.Zone](api.client, "zones", zone.ID, "zones").All(ctx, bam.ListOptions{}) {
 		if err != nil {
 			return data, err
 		}
 		if child.View.ID != zone.View.ID {
 			return data, errors.New("子区域属于其他 DNS 视图")
 		}
-		nested, err := inspectChildren(ctx, client, child, seen)
+		nested, err := api.inspectChildren(ctx, child, seen)
 		if err != nil {
 			return data, err
 		}
@@ -49,10 +65,7 @@ func inspectChildren(ctx context.Context, client *bam.Client, zone dns.Zone, see
 	return data, nil
 }
 
-func planRoles(o *options, client *dns.Client, zone *dns.Zone, existing []zoneRole, desired []dns.RoleSpec, forward bool) ([]step, error) {
-	if err := checkRoleShape(existing, forward); err != nil {
-		return nil, err
-	}
+func (api *session) planRoles(o *options, zone *dns.Zone, existing []zoneRole, desired []dns.RoleSpec) []step {
 	// Keep exact matches first so inserting a new role does not move a retained one.
 	remaining := slices.Clone(existing)
 	var additions []dns.RoleSpec
@@ -72,22 +85,86 @@ func planRoles(o *options, client *dns.Client, zone *dns.Zone, existing []zoneRo
 			continue
 		}
 		steps = append(steps, deleteStep("delete_zone_role", role.ID, func(ctx context.Context) error {
-			return client.ZoneRoles(zone.ID).Delete(ctx, role.ID, o.writeOptions()...)
+			return api.deleteZoneRole(ctx, *zone, role, o.writeOptions())
 		}))
 	}
 	for _, spec := range additions {
 		if index := slices.IndexFunc(remaining, func(role zoneRole) bool { return role.Type == dns.RolePrimary && spec.RoleType == dns.RolePrimary }); index >= 0 {
-			id := remaining[index].ID
-			steps = append(steps, step{Action: "update_zone_primary", ObjectID: id, Detail: spec, Apply: func(ctx context.Context) (any, error) {
-				return client.ZoneRoles(zone.ID).Update(ctx, id, dns.RoleChanges{Interfaces: bam.Set(spec.Interfaces)}, o.writeOptions()...)
+			role := remaining[index]
+			steps = append(steps, step{Action: "update_zone_primary", ObjectID: role.ID, Detail: spec, Apply: func(ctx context.Context) (any, error) {
+				return api.updateZoneRole(ctx, *zone, role, spec, o.writeOptions())
 			}})
 		} else {
 			steps = append(steps, step{Action: "create_zone_role", Detail: spec, Apply: func(ctx context.Context) (any, error) {
-				return client.ZoneRoles(zone.ID).Create(ctx, spec, o.writeOptions()...)
+				return api.createZoneRole(ctx, *zone, spec, o.writeOptions())
 			}})
 		}
 	}
-	return steps, nil
+	return steps
+}
+
+func (api *session) checkZoneIdentity(current, selected dns.Zone) error {
+	if current.Type != "Zone" || current.ID != selected.ID || current.View.ID != selected.View.ID ||
+		current.Configuration.ID != 0 && current.Configuration.ID != api.settings.BAM.ConfigurationID ||
+		selected.AbsoluteName != "" && !sameName(current.AbsoluteName, selected.AbsoluteName) {
+		return fmt.Errorf("区域 ID %d 的当前归属或名称与视图 %d、域名 %q 不符", selected.ID, selected.View.ID, selected.AbsoluteName)
+	}
+	return nil
+}
+
+// BAM addresses existing zones globally, including during a forced rebuild.
+func (api *session) deleteZone(ctx context.Context, zone dns.Zone, options []bam.WriteOption) error {
+	zones := bam.NewCollection[dns.Zone](api.client, "zones")
+	current, err := zones.Get(ctx, zone.ID)
+	if err == nil {
+		err = api.checkZoneIdentity(current, zone)
+	}
+	if err != nil {
+		return workflow.VerificationError{BeforeWrite: true, Err: err}
+	}
+	return zones.Delete(ctx, zone.ID, options...)
+}
+
+func (api *session) updateZone(ctx context.Context, zone dns.Zone, changes dns.ZoneChanges, options []bam.WriteOption) (dns.Zone, error) {
+	zones := bam.NewCollection[dns.Zone](api.client, "zones")
+	expected := zone
+	name, rename := changes.Name.Value()
+	var ready bool
+	updated, err := zones.Update(ctx, zone.ID, func(doc bam.Document) error {
+		var current dns.Zone
+		if err := doc.Decode(&current); err != nil {
+			return err
+		}
+		if err := api.checkZoneIdentity(current, zone); err != nil {
+			return err
+		}
+		if err := changes.Apply(doc); err != nil {
+			return err
+		}
+		if rename {
+			// A zone's relative name may span several labels.
+			fqdn := strings.ToLower(strings.TrimSuffix(current.AbsoluteName, "."))
+			relative := strings.ToLower(strings.TrimSuffix(current.Name, "."))
+			expected.AbsoluteName = ""
+			if relative == fqdn {
+				expected.AbsoluteName = name
+			} else if suffix, ok := strings.CutPrefix(fqdn, relative+"."); ok {
+				expected.AbsoluteName = name + "." + suffix
+			}
+		}
+		ready = true
+		return nil
+	}, options...)
+	if err != nil && !ready {
+		return updated, workflow.VerificationError{BeforeWrite: true, Err: err}
+	}
+	if err == nil {
+		err = api.checkZoneIdentity(updated, expected)
+		if err == nil && rename && !sameName(updated.Name, name) {
+			err = fmt.Errorf("区域 ID %d 的名称与请求的 %q 不符", zone.ID, name)
+		}
+	}
+	return updated, err
 }
 
 func hasRoleAtOtherInterface(specs []dns.RoleSpec, role zoneRole) bool {

@@ -96,18 +96,29 @@ func choosePoolServer(raw string, devices []bddsDevice) (poolServerChoice, error
 // A name or server ID can reuse an assigned interface on a multihomed BDDS.
 // A specific interface address or FQDN must agree with the effective role.
 func (device poolServerChoice) matchesAssignedInterface(assigned []deployment.Interface) bool {
-	s := device.selector
-	if s.id > 0 || s.name != "" && sameName(s.name, device.Name) {
+	if device.selectedByServer() {
 		return true
 	}
-	for _, iface := range device.Embedded.Interfaces {
-		if s.matchesInterface(iface) && slices.ContainsFunc(assigned, func(active deployment.Interface) bool {
-			return active.Server.ID == device.ID && active.ID == iface.ID
-		}) {
-			return true
-		}
+	iface, err := device.roleInterface()
+	return err == nil && slices.ContainsFunc(assigned, func(active deployment.Interface) bool {
+		return active.Server.ID == device.ID && active.ID == iface.ID && device.selector.matchesInterface(active)
+	})
+}
+
+func (device poolServerChoice) selectedByServer() bool {
+	return device.selector.id > 0 || device.selector.name != "" && sameName(device.selector.name, device.Name)
+}
+
+func (device poolServerChoice) currentInterface(ctx context.Context, api *session, id int64) (deployment.Interface, error) {
+	iface, err := api.readInterfaceByID(ctx, id)
+	if err != nil {
+		return deployment.Interface{}, err
 	}
-	return false
+	if iface.Type != "NetworkInterface" || iface.Server.ID != device.ID ||
+		!device.selectedByServer() && !device.selector.matchesInterface(iface) {
+		return deployment.Interface{}, fmt.Errorf("接口 ID %d 的归属、名称或地址与所选 BDDS %s 不符", id, consoleText(device.Name))
+	}
+	return iface, nil
 }
 
 func (device poolServerChoice) roleInterface() (deployment.Interface, error) {

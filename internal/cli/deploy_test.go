@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/gatework/bam-cli/internal/cli"
 	"github.com/gatework/bam-cli/internal/workflow"
@@ -139,6 +140,51 @@ func TestDeployWaitNeedsAnObservation(t *testing.T) {
 	}
 }
 
+func TestDeployChecksTaskIdentityOnSubmissionAndWait(t *testing.T) {
+	for _, tc := range []struct{ name, kind, service string }{
+		{"kind", "ValidationDeployment", "DNS"},
+		{"service", "FullDeployment", "DHCPv4"},
+	} {
+		for _, onSubmit := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/submit=%t", tc.name, onSubmit), func(t *testing.T) {
+				var polls atomic.Int32
+				mismatch := fmt.Sprintf(`{"id":30,"type":%q,"service":%q,"state":"COMPLETED"}`, tc.kind, tc.service)
+				path, _ := mockBAM(t, func(w http.ResponseWriter, r *http.Request) {
+					switch r.Method + " " + r.URL.Path {
+					case "GET /api/v2/servers/20":
+						send(t, w, `{"id":20,"type":"Server","configuration":{"id":1}}`)
+					case "POST /api/v2/servers/20/deployments":
+						if onSubmit {
+							send(t, w, mismatch)
+						} else {
+							send(t, w, `{"id":30,"type":"FullDeployment","state":"QUEUED"}`)
+						}
+					case "GET /api/v2/deployments/30":
+						polls.Add(1)
+						send(t, w, mismatch)
+					default:
+						t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+						w.WriteHeader(http.StatusNotFound)
+					}
+				})
+				code, out, _ := invoke(t, path, "deploy", "dns", "--server-id=20", "--wait")
+				var rows []workflow.Deployment
+				if err := json.Unmarshal([]byte(out), &rows); err != nil || len(rows) != 1 || code != 1 {
+					t.Fatalf("exit %d, result %s, parse error %v", code, out, err)
+				}
+				r := rows[0]
+				if onSubmit {
+					if r.State != "unconfirmed" || r.TaskID != 0 || polls.Load() != 0 {
+						t.Errorf("tracked a different operation: %+v, polls %d", r, polls.Load())
+					}
+				} else if r.State != "QUEUED" || r.TaskID != 30 || !r.WaitUnconfirmed || polls.Load() != 1 {
+					t.Errorf("lost the last verified receipt: %+v, polls %d", r, polls.Load())
+				}
+			})
+		}
+	}
+}
+
 func TestDeployWaitObservesOtherServersBeforeInterruptedTask(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -180,5 +226,97 @@ func TestDeployWaitObservesOtherServersBeforeInterruptedTask(t *testing.T) {
 	if a.TaskID != 101 || a.State != "RUNNING" || !a.WaitUnconfirmed || b.TaskID != 102 || b.State != "COMPLETED" ||
 		b.WaitUnconfirmed || c.TaskID != 103 || c.State != "COMPLETED_WITH_WARNINGS" || c.WaitUnconfirmed {
 		t.Fatalf("unexpected task receipts: %+v", report.Result)
+	}
+}
+
+func TestDeployUsesFreeSlotForSixthServer(t *testing.T) {
+	submitted, polled := make(chan struct{}), make(chan struct{})
+	path, _ := mockBAM(t, func(w http.ResponseWriter, r *http.Request) {
+		parts := strings.Split(r.URL.Path, "/")
+		id := parts[4]
+		if parts[3] == "servers" && r.Method == http.MethodGet {
+			send(t, w, fmt.Sprintf(`{"id":%s,"type":"Server","configuration":{"id":1}}`, id))
+			return
+		}
+		release, state := submitted, "QUEUED"
+		if parts[3] == "deployments" {
+			release, state = polled, "COMPLETED"
+		}
+		switch id {
+		case "6":
+			close(release)
+		case "1":
+			select {
+			case <-release:
+			case <-time.After(2 * time.Second):
+				t.Errorf("server 6 did not start while server 1 was pending (%s)", r.Method)
+				w.WriteHeader(http.StatusGatewayTimeout)
+				return
+			case <-r.Context().Done():
+				return
+			}
+		}
+		send(t, w, fmt.Sprintf(`{"id":%s,"type":"FullDeployment","state":%q}`, id, state))
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	var out, diag bytes.Buffer
+	code := cli.Run(ctx, []string{"--config", path, "--json", "deploy", "dns", "--server-id=1,2,3,4,5,6", "--wait"}, &out, &diag)
+	var report struct{ Result []workflow.Deployment }
+	if err := json.Unmarshal(out.Bytes(), &report); err != nil || code != 0 || len(report.Result) != 6 {
+		t.Fatalf("exit=%d error=%v report=%s stderr=%s", code, err, &out, &diag)
+	}
+	for i, row := range report.Result {
+		if row.State != "COMPLETED" || row.TaskID != int64(i+1) {
+			t.Errorf("unexpected receipt %+v", row)
+		}
+	}
+}
+
+func TestDeployRejectsTaskIDSharedByServers(t *testing.T) {
+	for _, wait := range []bool{false, true} {
+		t.Run(fmt.Sprint(wait), func(t *testing.T) {
+			var sharedPolls, otherPolls atomic.Int32
+			path, _ := mockBAM(t, func(w http.ResponseWriter, r *http.Request) {
+				parts := strings.Split(r.URL.Path, "/")
+				id := parts[4]
+				if parts[3] == "servers" && r.Method == http.MethodGet {
+					send(t, w, fmt.Sprintf(`{"id":%s,"type":"Server","configuration":{"id":1}}`, id))
+					return
+				}
+				if parts[3] == "servers" {
+					if id != "3" {
+						id = "75"
+					}
+					send(t, w, fmt.Sprintf(`{"id":%s,"type":"FullDeployment","state":"QUEUED"}`, id))
+					return
+				}
+				if id == "75" {
+					sharedPolls.Add(1)
+				} else {
+					otherPolls.Add(1)
+				}
+				send(t, w, fmt.Sprintf(`{"id":%s,"type":"FullDeployment","state":"COMPLETED"}`, id))
+			})
+			args := []string{"deploy", "dns", "--server-id=1,2,3"}
+			want := "QUEUED"
+			if wait {
+				args = append(args, "--wait")
+				want = "COMPLETED"
+			}
+			code, out, _ := invoke(t, path, args...)
+			var rows []workflow.Deployment
+			if err := json.Unmarshal([]byte(out), &rows); err != nil || len(rows) != 3 || code != 1 {
+				t.Fatalf("exit=%d result=%s", code, out)
+			}
+			for _, r := range rows[:2] {
+				if r.State != "unconfirmed" || r.TaskID != 75 || !strings.Contains(r.Message, "75") {
+					t.Errorf("shared receipt: %+v", r)
+				}
+			}
+			if rows[2].State != want || sharedPolls.Load() != 0 || (otherPolls.Load() == 1) != wait {
+				t.Fatalf("result=%s shared/other polls=%d/%d", out, sharedPolls.Load(), otherPolls.Load())
+			}
+		})
 	}
 }

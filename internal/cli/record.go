@@ -192,22 +192,18 @@ func (o *options) recordAction(cmd *cobra.Command, api *session, zone dns.Zone, 
 	if action == "add" {
 		return o.addRecord(cmd, api, zone, args[0], input)
 	}
-	options := bam.ListOptions{}
-	if action == "list" && input.owner != "" {
-		options.Where = bam.Match("absoluteName", input.owner)
-	}
-	items, err := collect(records.All(ctx, options))
-	if err != nil {
-		return err
-	}
 	if action == "list" {
+		items, err := collect(records.Search(ctx, dns.RecordQuery{AbsoluteName: input.owner}))
+		if err != nil {
+			return err
+		}
 		return o.listRecords(cmd, api, zone, items, input.owner)
 	}
 	id, err := idArg(args[0])
 	if err != nil {
 		return err
 	}
-	item, err := identify(items, func(item dns.Record) bool { return item.ID == id })
+	item, err := api.recordByID(ctx, zone, id)
 	if err != nil {
 		return err
 	}
@@ -219,7 +215,7 @@ func (o *options) recordAction(cmd *cobra.Command, api *session, zone dns.Zone, 
 		}
 		return emit(cmd, o, doc)
 	case "delete":
-		return o.applyDNS(cmd, api, deleteStep("delete_record", id, func(ctx context.Context) error { return records.Delete(ctx, id, o.writeOptions()...) }))
+		return o.applyDNS(cmd, api, deleteStep("delete_record", id, func(ctx context.Context) error { return api.deleteRecord(ctx, zone, item, o.writeOptions()) }))
 	default:
 		if err := api.verifyRecordTarget(ctx, zone.View.ID, input.target); err != nil {
 			return err
@@ -229,13 +225,22 @@ func (o *options) recordAction(cmd *cobra.Command, api *session, zone dns.Zone, 
 			return err
 		}
 		return o.applyDNS(cmd, api, step{Action: "update_record", ViewID: zone.View.ID, ObjectID: id, Apply: func(ctx context.Context) (any, error) {
-			_, err := records.Update(ctx, id, changes, o.writeOptions()...)
-			if err != nil {
+			updated, err := api.updateRecord(ctx, zone, item, changes, o.writeOptions())
+			if updated.ID == 0 {
 				return nil, err
 			}
-			return map[string]any{"id": id}, nil
+			return map[string]any{"id": updated.ID}, err
 		}})
 	}
+}
+
+func (api *session) recordByID(ctx context.Context, zone dns.Zone, id int64) (dns.Record, error) {
+	matches := func(item dns.Record) bool { return item.ID == id }
+	items, err := api.zoneRecords(ctx, zone, bam.MatchID("id", id), matches)
+	if err != nil {
+		return dns.Record{}, err
+	}
+	return identify(items, matches)
 }
 
 func (o *options) addRecord(cmd *cobra.Command, api *session, zone dns.Zone, owner string, input recordInput) error {
@@ -244,49 +249,100 @@ func (o *options) addRecord(cmd *cobra.Command, api *session, zone dns.Zone, own
 		return err
 	}
 	base := strings.ToLower(strings.TrimSuffix(zone.AbsoluteName, "."))
-	apex := fqdn == base
-	name := strings.TrimSuffix(fqdn, "."+base)
-	if !apex && name == fqdn {
+	if fqdn != base && !strings.HasSuffix(fqdn, "."+base) {
 		return invalid("记录必须属于 --zone 指定的区域")
 	}
-	if apex {
-		name = zone.Name
-	}
-	spec, err := input.spec(cmd, name)
+	spec, err := input.spec(cmd, recordOwner(&zone, fqdn))
 	if err != nil {
 		return err
 	}
 	if err := api.verifyRecordTarget(cmd.Context(), zone.View.ID, input.target); err != nil {
 		return err
 	}
-	options := o.writeOptions()
-	if apex {
-		options = append(options, dns.WithSameNameAsZone(true))
-	}
 	return o.applyDNS(cmd, api, step{Action: "create_record", ViewID: zone.View.ID, Detail: spec, Apply: func(ctx context.Context) (any, error) {
-		record, err := dns.New(api.client).Records(zone.ID).Create(ctx, spec, options...)
+		record, err := createDNSRecord(ctx, api.client, o, zone, fqdn, spec)
+		if record.ID <= 0 {
+			return nil, err
+		}
 		return map[string]any{"id": record.ID}, err
 	}})
+}
+
+type recordTargetScope struct {
+	bam.Resource
+	Configuration bam.Reference `json:"configuration"`
+	View          bam.Reference `json:"view"`
+	AbsoluteName  string        `json:"absoluteName"`
+	Links         parentLinks   `json:"_links"`
 }
 
 func (api *session) verifyRecordTarget(ctx context.Context, view, id int64) error {
 	if id == 0 {
 		return nil
 	}
-	document, err := dns.New(api.client).GlobalRecords().Document(ctx, id)
+	target, err := bam.NewCollection[recordTargetScope](api.client, "resourceRecords").Get(ctx, id)
 	if err != nil {
 		return err
 	}
-	var target struct {
-		ID            int64
-		Configuration bam.Reference
-		View          bam.Reference
+	const outsideView = "关联记录不在选定的 Configuration 或视图中"
+	if target.Configuration.ID != api.settings.BAM.ConfigurationID || target.View.ID != 0 && target.View.ID != view {
+		return invalid(outsideView)
 	}
-	if err := document.Decode(&target); err != nil {
+	if target.Links.Up != nil {
+		kind, zoneID, err := api.parentResource(target.Links.Up)
+		if err != nil {
+			return err
+		}
+		if kind != "zones" {
+			return invalid(outsideView)
+		}
+		zone, err := bam.NewCollection[dns.Zone](api.client, "zones").Get(ctx, zoneID)
+		if err != nil {
+			return err
+		}
+		wantType := "Zone"
+		if target.Type == string(dns.External) {
+			wantType = "ExternalHostsZone"
+		}
+		wrongConfiguration := zone.Configuration.ID != 0 && zone.Configuration.ID != target.Configuration.ID
+		if zone.Type != wantType || zone.View.ID != view || wrongConfiguration {
+			return invalid(outsideView)
+		}
+		return nil
+	}
+	if target.View.ID == view {
+		return nil
+	}
+	return api.findRecordTargetInView(ctx, view, target)
+}
+
+// A global record can omit both its view and parent link. Confirm its ID in
+// the selected view's zone before using it in a write.
+func (api *session) findRecordTargetInView(ctx context.Context, view int64, target recordTargetScope) error {
+	client := dns.New(api.client)
+	var zone dns.Zone
+	var err error
+	if target.Type == string(dns.External) {
+		zone, err = client.ExternalHostsZone(ctx, view)
+	} else {
+		name := strings.ToLower(strings.TrimSuffix(target.AbsoluteName, "."))
+		zone, err = containingZone(ctx, api.client, view, name)
+	}
+	if err != nil {
 		return err
 	}
-	if target.ID != id || target.Configuration.ID != api.settings.BAM.ConfigurationID || target.View.ID != 0 && target.View.ID != view {
-		return invalid("关联记录不在选定的 Configuration 或视图中")
+	wrongView := zone.View.ID != 0 && zone.View.ID != view
+	wrongConfiguration := zone.Configuration.ID != 0 && zone.Configuration.ID != target.Configuration.ID
+	if zone.ID <= 0 || wrongView || wrongConfiguration {
+		return invalid("关联记录的父区域不属于选定视图")
+	}
+	zone.View.ID = view
+	row, err := api.recordByID(ctx, zone, target.ID)
+	if err != nil {
+		return err
+	}
+	if row.Type != target.Type || row.Configuration.ID != 0 && row.Configuration.ID != target.Configuration.ID {
+		return invalid("关联记录与所选区域中的记录不符")
 	}
 	return nil
 }

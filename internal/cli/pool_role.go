@@ -62,11 +62,15 @@ func (p *poolPlan) bindServer(ctx context.Context, api *session, o *options, sel
 	case !errors.Is(err, errNoDHCPRole):
 		return err
 	}
-	iface, err := server.roleInterface()
+	listed, err := server.roleInterface()
 	if err != nil {
 		return err
 	}
-	selected := targetForServer(server.Server, []deployment.Interface{iface})
+	iface, err := server.currentInterface(ctx, api, listed.ID)
+	if err != nil {
+		return err
+	}
+	selected := targetForServer(server.Server, iface.ManagementAddress)
 	binding := poolRoleBinding{
 		deploymentTarget: selected, NetworkCIDR: p.scope.cidr, NetworkID: p.network.ID,
 		RoleType: dhcp.RolePrimary, InterfaceName: iface.Name,
@@ -74,7 +78,7 @@ func (p *poolPlan) bindServer(ctx context.Context, api *session, o *options, sel
 	}
 	network := p.network
 	p.steps = append(p.steps, step{Action: "create_dhcp_role", Detail: binding, Apply: func(ctx context.Context) (any, error) {
-		return binding.create(ctx, api, network.ID, o.writeOptions()...)
+		return binding.create(ctx, api, network.ID, server, o.writeOptions()...)
 	}})
 	p.targets = []deploymentTarget{selected}
 	return nil
@@ -113,13 +117,16 @@ type dhcpInterfaceRef struct {
 	Configuration bam.Reference `json:"configuration"`
 }
 
-func (b poolRoleBinding) create(ctx context.Context, api *session, networkID int64, options ...bam.WriteOption) (any, error) {
+func (b poolRoleBinding) create(ctx context.Context, api *session, networkID int64, server poolServerChoice, options ...bam.WriteOption) (any, error) {
 	scope := dhcpScope{cidr: b.NetworkCIDR, collection: "networks", id: networkID}
 	_, err := api.dhcpInterfaces(ctx, scope)
-	if !errors.Is(err, errNoDHCPRole) {
-		if err == nil {
-			err = errors.New("已有生效的 DHCP 角色")
-		}
+	switch {
+	case err == nil:
+		err = errors.New("已有生效的 DHCP 角色")
+	case errors.Is(err, errNoDHCPRole):
+		_, err = server.currentInterface(ctx, api, b.Interfaces[0].ID)
+	}
+	if err != nil {
 		return nil, workflow.VerificationError{
 			BeforeWrite: true,
 			Err:         fmt.Errorf("网段 %s 的 DHCP 角色未提交，请重新预览（--dry-run）：%w", b.NetworkCIDR, err),

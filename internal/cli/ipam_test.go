@@ -37,3 +37,14 @@ func TestRubyRangeBoundaries(t *testing.T) {
 		})
 	}
 }
+
+func TestDefaultPoolSkipsConsecutiveRouterAddresses(t *testing.T) {
+	t.Parallel()
+	prefix := netip.MustParsePrefix("192.0.2.0/24")
+	router := func(octet byte) netip.Addr { return netip.AddrFrom4([4]byte{192, 0, 2, octet}) }
+	gateways := []netip.Addr{router(2), router(199), router(1), router(200)}
+	span, add, err := poolInterval(prefix, rangeInput{}, nil, gateways)
+	if err != nil || !add || span.Start != router(3) || span.End != router(198) {
+		t.Fatalf("default span %v, add %t, err %v", span, add, err)
+	}
+}

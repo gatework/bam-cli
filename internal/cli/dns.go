@@ -68,6 +68,20 @@ func newZone(ctx context.Context, connection *bam.Client, view int64, name strin
 	return children, dns.ZoneSpec{AbsoluteName: name, DeploymentEnabled: &enabled}, nil
 }
 
+func (api *session) createZone(ctx context.Context, parent dns.Zones, view int64, spec dns.ZoneSpec, options []bam.WriteOption) (dns.Zone, error) {
+	zone, err := parent.Create(ctx, spec, append(options, dns.WithMultiLabelZoneNames(true))...)
+	if err != nil {
+		return zone, err
+	}
+	wrongName := zone.Name == "" || !sameName(zone.AbsoluteName, spec.AbsoluteName)
+	wrongConfig := zone.Configuration.ID != 0 && zone.Configuration.ID != api.settings.BAM.ConfigurationID
+	if zone.View.ID != view || wrongConfig || wrongName {
+		return zone, fmt.Errorf("BAM 返回的新建区域 %q（ID %d，视图 %d）与请求的 %q、视图 %d 或配置不符",
+			zone.AbsoluteName, zone.ID, zone.View.ID, spec.AbsoluteName, view)
+	}
+	return zone, nil
+}
+
 func zones(o *options) *cobra.Command {
 	var name string
 	var deploymentEnabled bool
@@ -125,7 +139,7 @@ func (o *options) zoneAction(cmd *cobra.Command, api *session, client *dns.Clien
 			return err
 		}
 		return o.applyDNS(cmd, api, step{Action: "create_zone", ViewID: view, Detail: fqdn, Apply: func(ctx context.Context) (any, error) {
-			return children.Create(ctx, spec, optionsWith(o, dns.WithMultiLabelZoneNames(true))...)
+			return api.createZone(ctx, children, view, spec, o.writeOptions())
 		}})
 	}
 	if err != nil {
@@ -142,16 +156,16 @@ func (o *options) zoneAction(cmd *cobra.Command, api *session, client *dns.Clien
 		changes := dns.ZoneChanges{Name: changed(cmd, "name", name), DeploymentEnabled: changed(cmd, "deployment-enabled", enabled)}
 		entry.Action = "update_zone"
 		entry.Apply = func(ctx context.Context) (any, error) {
-			return client.GlobalZones().Update(ctx, zone.ID, changes, o.writeOptions()...)
+			return api.updateZone(ctx, zone, changes, o.writeOptions())
 		}
 	case "delete":
 		entry.Action = "delete_zone"
-		entry.Detail, err = inspectZone(ctx, api.client, zone)
+		entry.Detail, err = api.inspectZone(ctx, zone)
 		if err != nil {
 			return err
 		}
 		entry.Apply = func(ctx context.Context) (any, error) {
-			return nil, client.GlobalZones().Delete(ctx, zone.ID, o.writeOptions()...)
+			return nil, api.deleteZone(ctx, zone, o.writeOptions())
 		}
 	}
 	return o.applyDNS(cmd, api, entry)
@@ -206,7 +220,7 @@ func (o *options) blacklistAction(cmd *cobra.Command, api *session, items respon
 	if err != nil {
 		return err
 	}
-	entry, err := items.Find(ctx, name)
+	entry, err := findPolicyItem(ctx, items, name)
 	if action == "add" && errors.Is(err, bam.ErrNotFound) {
 		return o.applyDNS(cmd, api, step{Action: "create_policy_item", Detail: name, Apply: func(ctx context.Context) (any, error) {
 			return items.Create(ctx, responsepolicy.ItemSpec{Name: name}, o.writeOptions()...)
@@ -235,4 +249,27 @@ func (o *options) blacklistAction(cmd *cobra.Command, api *session, items respon
 	default:
 		return fmt.Errorf("未知响应策略操作 %q", action)
 	}
+}
+
+func findPolicyItem(ctx context.Context, items responsepolicy.Items, name string) (responsepolicy.Item, error) {
+	var found responsepolicy.Item
+	for item, err := range items.All(ctx, bam.ListOptions{Where: bam.Match("name", name)}) {
+		if err != nil {
+			return responsepolicy.Item{}, err
+		}
+		if !sameName(item.Name, name) {
+			continue
+		}
+		if item.ID <= 0 || item.Type != "ResponsePolicyItem" {
+			return responsepolicy.Item{}, errors.New("BAM 返回无效的响应策略条目")
+		}
+		if found.ID != 0 {
+			return responsepolicy.Item{}, bam.ErrAmbiguous
+		}
+		found = item
+	}
+	if found.ID == 0 {
+		return found, bam.ErrNotFound
+	}
+	return found, nil
 }

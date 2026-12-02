@@ -4,10 +4,106 @@ import (
 	"bytes"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/gatework/bam-cli/internal/cli"
 )
+
+func TestMACLookupChecksAssociationAndPreservesEarlierPages(t *testing.T) {
+	const mac = `{"id":9,"type":"MACAddress","address":"02-00-00-00-00-20"}`
+	const address = `{"id":8,"type":"IPv6Address","address":"2001:db8::20","state":"DHCP_FREE"}`
+	for _, tc := range []struct {
+		name, parent, page string
+		visits             int32
+		hasAddress         bool
+	}{
+		{"wrong MAC from search", strings.Replace(mac, "00-20", "00-21", 1), resourcePage(address), 0, false},
+		{"foreign MAC from search", strings.Replace(mac, `"id":9`, `"id":9,"configuration":{"id":2}`, 1), resourcePage(address), 0, false},
+		{"foreign associated IP", mac, resourcePage(strings.Replace(address, `"id":8`, `"id":8,"configuration":{"id":2}`, 1)), 1, false},
+		{"IPv4 record with IPv6 address", mac, resourcePage(strings.Replace(address, "IPv6Address", "IPv4Address", 1)), 1, false},
+		{"later address page unavailable", mac, `{"count":1,"data":[` + address + `],"_links":{"next":{"href":"?offset=1"}}}`, 2, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var visits atomic.Int32
+			path, _ := mockBAM(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v2/configurations/1/macAddresses":
+					send(t, w, resourcePage(tc.parent))
+				case "/api/v2/macAddresses/9/addresses":
+					visits.Add(1)
+					if r.URL.Query().Get("offset") == "1" {
+						w.WriteHeader(http.StatusForbidden)
+						return
+					}
+					send(t, w, tc.page)
+				default:
+					t.Errorf("unexpected request %s", r.URL)
+					w.WriteHeader(http.StatusNotFound)
+				}
+			})
+			code, out, errs := invoke(t, path, "ipam", "address", "list", "--mac", "02:00:00:00:00:20")
+			if code != 1 || errs == "" || visits.Load() != tc.visits || strings.Contains(out, "2001:db8::20") != tc.hasAddress {
+				t.Fatalf("exit %d, address requests %d, result %s, stderr %s", code, visits.Load(), out, errs)
+			}
+		})
+	}
+}
+
+func TestNetworkLookupStopsOnceAmbiguityIsProven(t *testing.T) {
+	for _, tc := range []struct {
+		name, data string
+		pages      int32
+		wantErr    string
+	}{
+		{"two exact networks", resourcePage(dhcpNetwork, strings.Replace(dhcpNetwork, `"id":61`, `"id":62`, 1)), 1, "匹配到多项"},
+		{"unread page can still contain a match", resourcePage(dhcpNetwork), 2, "403"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var pages atomic.Int32
+			path, _ := mockBAM(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != "/api/v2/networks" {
+					t.Errorf("unexpected request %s %s", r.Method, r.URL)
+				}
+				pages.Add(1)
+				if r.URL.Query().Get("offset") == "20" {
+					w.WriteHeader(http.StatusForbidden)
+					return
+				}
+				send(t, w, strings.TrimSuffix(tc.data, "}")+`,"_links":{"next":{"href":"?offset=20"}}}`)
+			})
+			code, out, errs := invoke(t, path, "ipam", "network", "add", dhcpCIDR, "--no-deploy")
+			if code != 1 || out != "" || pages.Load() != tc.pages || !strings.Contains(errs, tc.wantErr) {
+				t.Fatalf("exit %d, pages %d, result %s, stderr %s", code, pages.Load(), out, errs)
+			}
+		})
+	}
+}
+
+func TestIPAMListsKeepResultsInTheRequestedScope(t *testing.T) {
+	const reservation = `{"id":8,"type":"IPv4Address","address":"192.0.2.20","state":"DHCP_RESERVED","configuration":{"id":1}}`
+	for _, tc := range []struct {
+		name  string
+		args  []string
+		route string
+		row   string
+	}{
+		{"global network filter ignored", []string{"ipam", "network", "list"}, "GET /networks",
+			strings.Replace(dhcpNetwork, `"configuration":{"id":1}`, `"configuration":{"id":2}`, 1)},
+		{"different allocation state", []string{"dhcp", "reservation", "list", "--network", dhcpCIDR},
+			"GET /networks/61/addresses", strings.Replace(reservation, "DHCP_RESERVED", "DHCP_FREE", 1)},
+		{"reservation outside the subnet", []string{"dhcp", "reservation", "list", "--network", dhcpCIDR},
+			"GET /networks/61/addresses", strings.Replace(reservation, "192.0.2.20", "198.51.100.20", 1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path, calls := mockDHCPTargets(t, map[string]string{tc.route: resourcePage(tc.row)}, "")
+			code, out, errs := invoke(t, path, tc.args...)
+			if code != 1 || errs == "" || out != "" || len(writeCalls(calls())) != 0 {
+				t.Fatalf("exit %d, requests %v, result %s, stderr %s", code, calls(), out, errs)
+			}
+		})
+	}
+}
 
 func TestAddressLookupShowsAllocationSummary(t *testing.T) {
 	path, _ := mockBAM(t, func(w http.ResponseWriter, r *http.Request) {

@@ -208,7 +208,7 @@ func appendDeployment(report *strings.Builder, row deploymentResult, configPath 
 	if row.WorkflowID > 0 {
 		fmt.Fprintf(report, "，工作流 %d", row.WorkflowID)
 	}
-	if row.Message != "" && (row.State == string(deployment.StateFailed) || row.State == string(deployment.StateCompletedWithWarnings)) {
+	if row.Message != "" && (row.State == "unconfirmed" || row.State == string(deployment.StateFailed) || row.State == string(deployment.StateCompletedWithWarnings)) {
 		fmt.Fprintf(report, "，%s", consoleText(row.Message))
 	}
 	report.WriteByte('\n')

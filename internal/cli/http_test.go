@@ -229,13 +229,19 @@ func TestReservationFixAndProtectedNetwork(t *testing.T) {
 }
 
 func TestLegacyDefaultDeploymentUsesInterfaceOwner(t *testing.T) {
-	var writes atomic.Int64
+	const retained = `{"id":78,"type":"ResponsePolicyItem","name":"Retained.Example.Test."}`
+	var writes, wrongDeletes atomic.Int64
 	path, _ := mockBAM(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
 		case "GET /api/v2/responsePolicies/50":
 			send(t, w, `{"id":50,"type":"ResponsePolicy","configuration":{"id":1},"policyType":"BLOCKLIST"}`)
 		case "GET /api/v2/responsePolicies/50/policyItems":
-			send(t, w, `{"count":0,"data":[]}`)
+			send(t, w, resourcePage(retained))
+		case "GET /api/v2/policyItems/78":
+			send(t, w, retained)
+		case "DELETE /api/v2/policyItems/78":
+			wrongDeletes.Add(1)
+			w.WriteHeader(http.StatusNoContent)
 		case "GET /api/v2/views/10":
 			send(t, w, `{"id":10,"type":"View","configuration":{"id":1}}`)
 		case "GET /api/v2/views/10/deploymentRoles":
@@ -272,7 +278,15 @@ func TestLegacyDefaultDeploymentUsesInterfaceOwner(t *testing.T) {
 			w.WriteHeader(http.StatusNotFound)
 		}
 	})
-	code, out, errs := invoke(t, path, "dns", "blacklist", "add", "unwanted.example.test", "--policy-id", "50", "--wait")
+	code, out, errs := invoke(t, path, "dns", "blacklist", "delete", "missing.example.test", "--policy-id", "50", "--no-deploy")
+	if code == 0 || wrongDeletes.Load() != 0 {
+		t.Errorf("wrong item deletion: exit %d, deletes %d, result %s, errors %s", code, wrongDeletes.Load(), out, errs)
+	}
+	code, out, errs = invoke(t, path, "dns", "blacklist", "get", "retained.example.test", "--policy-id", "50")
+	if code != 0 || !strings.Contains(out, `"id":78`) {
+		t.Fatalf("existing item: exit %d, result %s, errors %s", code, out, errs)
+	}
+	code, out, errs = invoke(t, path, "dns", "blacklist", "add", "unwanted.example.test", "--policy-id", "50", "--wait")
 	if code != 0 || writes.Load() != 2 || !strings.Contains(out, `"task_id":103,"state":"COMPLETED_WITH_WARNINGS"`) {
 		t.Fatalf("deploy: exit %d, writes %d, result %s, errors %s", code, writes.Load(), out, errs)
 	}
@@ -353,6 +367,48 @@ func TestRecordListFindsExactOwnerInDefaultView(t *testing.T) {
 		t.Fatalf("human lookup exit %d, result %s, errors %s", code, out, stderr.String())
 	}
 
+}
+
+func TestForwardProfileUsesDifferentResolverAndTarget(t *testing.T) {
+	path, endpoint := mockBAM(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/v2/configurations/1":
+			send(t, w, `{"id":1,"type":"Configuration"}`)
+		case "GET /api/v2/views/10":
+			send(t, w, `{"id":10,"type":"View","configuration":{"id":1}}`)
+		case "GET /api/v2/views/10/deploymentRoles":
+			send(t, w, `{"count":1,"data":[{"id":70,"type":"DNSDeploymentRole","roleType":"FORWARDING"}]}`)
+		case "GET /api/v2/deploymentRoles/70/interfaces":
+			send(t, w, `{"count":1,"data":[{"id":101,"type":"NetworkInterface"}]}`)
+		case "GET /api/v2/interfaces/101", "GET /api/v2/interfaces/102":
+			id := filepath.Base(r.URL.Path)
+			send(t, w, `{"id":`+id+`,"type":"NetworkInterface","configuration":{"id":1},"server":{"id":200}}`)
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	for _, target := range []int{101, 102} {
+		body := fmt.Sprintf("bam: {url: %s, configuration_id: 1, ca_file: server.pem}\ndns: {default_view: 10, forward_profiles: {local: {primary: %d}}}\n", endpoint, target)
+		if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+		code, _, errs := invoke(t, path, "config", "check", "--live")
+		if target != 101 {
+			if code != 0 {
+				t.Fatalf("distinct interfaces: exit %d %s", code, errs)
+			}
+			continue
+		}
+		const conflict = "转发目标接口不能与解析接口相同"
+		if code != 2 || !strings.Contains(errs, conflict) {
+			t.Fatalf("config check: exit %d %s", code, errs)
+		}
+		code, _, errs = invoke(t, path, "forward", "fixture.example.test", "--dry-run")
+		if code != 2 || !strings.Contains(errs, conflict) {
+			t.Fatalf("forward: exit %d %s", code, errs)
+		}
+	}
 }
 
 func TestBAMPasswordFromPrivateConfiguration(t *testing.T) {
@@ -528,6 +584,10 @@ func TestLookupReusesSharedZoneAndPreservesOwnerMatching(t *testing.T) {
 			if !strings.Contains(r.URL.Query().Get("filter"), "absoluteName:eq") {
 				t.Error("unfiltered zone query")
 			}
+			if strings.Contains(r.URL.Query().Get("filter"), `absoluteName:eq("child.example.test")`) {
+				send(t, w, `{"count":1,"data":[{"id":44,"type":"Zone","absoluteName":"child.example.test","view":{"id":10}}]}`)
+				return
+			}
 			if strings.Contains(r.URL.Query().Get("filter"), `absoluteName:eq("example.test")`) {
 				send(t, w, `{"count":1,"data":[{"id":43,"type":"Zone","absoluteName":"example.test","view":{"id":10}}]}`)
 				return
@@ -535,7 +595,7 @@ func TestLookupReusesSharedZoneAndPreservesOwnerMatching(t *testing.T) {
 			send(t, w, `{"count":0,"data":[]}`)
 		case "/api/v2/zones/43/resourceRecords":
 			records.Add(1)
-			if filter := r.URL.Query().Get("filter"); !strings.Contains(filter, `absoluteName:eq("a.sub.example.test")`) || !strings.Contains(filter, `absoluteName:eq("b.sub.example.test")`) {
+			if filter := r.URL.Query().Get("filter"); !strings.Contains(filter, `absoluteName:eq("a.sub.example.test")`) || !strings.Contains(filter, `absoluteName:eq("b.sub.example.test")`) || strings.Contains(filter, "child.example.test") {
 				t.Errorf("unexpected owner filter %q", filter)
 			}
 			if r.URL.Query().Get("offset") == "1" {
@@ -543,7 +603,13 @@ func TestLookupReusesSharedZoneAndPreservesOwnerMatching(t *testing.T) {
 				return
 			}
 			send(t, w, `{"count":1,"data":[{"id":50,"type":"GenericRecord","absoluteName":"A.SUB.EXAMPLE.TEST.","recordType":"A","rdata":"192.0.2.1"}],"_links":{"next":{"href":"?offset=1"}}}`)
-		case "/api/v2/zones/43/deploymentRoles":
+		case "/api/v2/zones/44/resourceRecords":
+			records.Add(1)
+			if !strings.Contains(r.URL.Query().Get("filter"), "c.child.example.test") {
+				t.Errorf("missing child owner: %s", r.URL)
+			}
+			send(t, w, `{"count":1,"data":[{"id":52,"type":"GenericRecord","absoluteName":"c.child.example.test","recordType":"A","rdata":"192.0.2.3"}]}`)
+		case "/api/v2/zones/43/deploymentRoles", "/api/v2/zones/44/deploymentRoles":
 			roles.Add(1)
 			send(t, w, `{"count":0,"data":[]}`)
 		default:
@@ -551,9 +617,9 @@ func TestLookupReusesSharedZoneAndPreservesOwnerMatching(t *testing.T) {
 			w.WriteHeader(http.StatusNotFound)
 		}
 	})
-	code, out, errs := invoke(t, path, "dns", "lookup", "a.sub.example.test", "B.SUB.EXAMPLE.TEST.", "--view", "10")
-	if code != 0 || zones.Load() != 2 || records.Load() != 2 || roles.Load() != 1 ||
-		!strings.Contains(out, `"value":"192.0.2.1"`) || !strings.Contains(out, `"value":"192.0.2.2"`) {
+	code, out, errs := invoke(t, path, "dns", "lookup", "a.sub.example.test", "B.SUB.EXAMPLE.TEST.", "c.child.example.test", "--view", "10")
+	if code != 0 || zones.Load() != 3 || records.Load() != 3 || roles.Load() != 2 ||
+		!strings.Contains(out, `"value":"192.0.2.1"`) || !strings.Contains(out, `"value":"192.0.2.2"`) || !strings.Contains(out, `"value":"192.0.2.3"`) {
 		t.Fatalf("exit %d, zone/records/roles %d/%d/%d, stdout %s, stderr %s", code, zones.Load(), records.Load(), roles.Load(), out, errs)
 	}
 }
@@ -616,7 +682,7 @@ func TestLookupReportsInheritedForwardingOption(t *testing.T) {
 		case "/api/v2/zones/43/resourceRecords", "/api/v2/zones/43/deploymentRoles":
 			send(t, w, `{"count":0,"data":[]}`)
 		case "/api/v2/zones/43/deploymentOptions":
-			send(t, w, `{"count":1,"data":[{"id":70,"type":"DNSOption","name":"forwarding","value":["no","127.0.0.1"],"_links":{"up":{"href":"/api/v2/views/10"}}}]}`)
+			send(t, w, fmt.Sprintf(`{"count":1,"data":[{"id":70,"type":"DNSOption","name":"forwarding","value":["no","127.0.0.1"],"_links":{"up":{"href":"https://%s/api/v2/views/10"}}}]}`, r.Host))
 		default:
 			t.Errorf("unexpected request %s", r.URL)
 			w.WriteHeader(http.StatusNotFound)
@@ -685,5 +751,104 @@ func TestLookupKeepsInterruptedReceiptAcrossFormats(t *testing.T) {
 				t.Fatalf("exit %d, stdout %q, stderr %q", code, &out, &errs)
 			}
 		})
+	}
+}
+
+func TestLookupIsolatesRecordBatchFailures(t *testing.T) {
+	var calls atomic.Int32
+	var paged atomic.Bool
+	path, _ := mockBAM(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v2/views/10":
+			send(t, w, `{"id":10,"type":"View","configuration":{"id":1}}`)
+		case "/api/v2/zones":
+			send(t, w, `{"count":1,"data":[{"id":43,"type":"Zone","absoluteName":"example.test","view":{"id":10}}]}`)
+		case "/api/v2/zones/43/resourceRecords":
+			calls.Add(1)
+			if strings.Contains(r.URL.Query().Get("filter"), "n8.example.test") || r.URL.Query().Get("offset") == "1" {
+				if paged.Load() && r.URL.Query().Get("offset") != "1" {
+					send(t, w, `{"count":1,"data":[{"id":88,"type":"GenericRecord","absoluteName":"n8.example.test","recordType":"A","rdata":"192.0.2.8"}],"_links":{"next":{"href":"?offset=1"}}}`)
+					return
+				}
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			send(t, w, `{"count":1,"data":[{"id":81,"type":"GenericRecord","absoluteName":"n0.example.test","recordType":"A","rdata":"192.0.2.1"}]}`)
+		default:
+			send(t, w, `{"count":0,"data":[]}`)
+		}
+	})
+	args := []string{"dns", "lookup"}
+	for i := range 9 {
+		args = append(args, fmt.Sprintf("n%d.example.test", i))
+	}
+	code, out, _ := invoke(t, path, args...)
+	var rows []struct {
+		Name, Error string
+		Records     []struct{ ID int64 }
+	}
+	if err := json.Unmarshal([]byte(out), &rows); err != nil || len(rows) != 9 {
+		t.Fatalf("rows=%s err=%v", out, err)
+	}
+	if code != 1 || calls.Load() != 2 || len(rows[0].Records) != 1 || rows[0].Records[0].ID != 81 || !strings.Contains(rows[8].Error, "403") {
+		t.Fatalf("exit=%d requests=%d rows=%s", code, calls.Load(), out)
+	}
+	for _, row := range rows[:8] {
+		if row.Error != "" {
+			t.Errorf("%s: %s", row.Name, row.Error)
+		}
+	}
+	paged.Store(true)
+	code, out, diag := invoke(t, path, "n8.example.test", "--view", "10")
+	if code != 1 || !strings.Contains(out, `"id":88`) || !strings.Contains(diag, "403") {
+		t.Fatalf("partial page: exit=%d result=%s stderr=%s", code, out, diag)
+	}
+
+}
+
+func TestLookupChecksRecordScopeAndKeepsHostAddressPages(t *testing.T) {
+	path, _ := mockBAM(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v2/views/10":
+			send(t, w, `{"id":10,"type":"View","configuration":{"id":1}}`)
+		case "/api/v2/zones":
+			send(t, w, resourcePage(`{"id":43,"type":"Zone","absoluteName":"example.test","view":{"id":10}}`))
+		case "/api/v2/zones/43/resourceRecords":
+			send(t, w, resourcePage(
+				`{"id":99,"type":"HostRecord","absoluteName":"a.example.test","view":{"id":10},"_links":{"up":{"href":"/api/v2/zones/7"}}}`,
+				`{"id":81,"type":"GenericRecord","absoluteName":"a.example.test","recordType":"A","rdata":"192.0.2.1"}`,
+				`{"id":82,"type":"HostRecord","absoluteName":"b.example.test"}`,
+				`{"id":83,"type":"GenericRecord","absoluteName":"c.example.test","recordType":"A","rdata":"192.0.2.3"}`,
+			))
+		case "/api/v2/resourceRecords/99/addresses":
+			t.Error("read addresses for a record belonging to a different zone")
+			w.WriteHeader(http.StatusNotFound)
+		case "/api/v2/resourceRecords/82/addresses":
+			if r.URL.Query().Get("offset") == "1" {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			send(t, w, `{"count":1,"data":[{"id":24,"type":"IPv4Address","address":"192.0.2.24"}],"_links":{"next":{"href":"?offset=1"}}}`)
+		default:
+			send(t, w, `{"count":0,"data":[]}`)
+		}
+	})
+	code, out, _ := invoke(t, path, "dns", "lookup", "a.example.test", "b.example.test", "c.example.test", "--view=10")
+	var rows []struct {
+		Error   string
+		Records []struct {
+			ID    int64
+			Value string
+		}
+	}
+	if err := json.Unmarshal([]byte(out), &rows); err != nil || code != 1 || len(rows) != 3 ||
+		!strings.Contains(rows[0].Error, "99") || len(rows[0].Records) != 1 || rows[0].Records[0].ID != 81 ||
+		!strings.Contains(rows[1].Error, "403") || len(rows[1].Records) != 1 || rows[1].Records[0].Value != "192.0.2.24" ||
+		rows[2].Error != "" || len(rows[2].Records) != 1 || rows[2].Records[0].ID != 83 {
+		t.Fatalf("exit %d, rows %s, decode error %v", code, out, err)
+	}
+	code, out, diag := invoke(t, path, "b.example.test", "--view=10")
+	if code != 1 || !strings.Contains(out, `"address":"192.0.2.24"`) || !strings.Contains(diag, "403") {
+		t.Fatalf("single-domain record array: exit %d, rows %s, stderr %s", code, out, diag)
 	}
 }

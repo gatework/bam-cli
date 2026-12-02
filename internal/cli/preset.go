@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/gatework/bam"
+	"github.com/gatework/bam-cli/internal/config"
 	"github.com/gatework/bam-cli/internal/workflow"
 	"github.com/gatework/bam/dns"
 )
@@ -150,7 +151,7 @@ func (p preset) readZone(ctx context.Context, api *session, zone dns.Zone, name 
 		return receipt, nil
 	}
 	records := dns.New(api.client).Records(zone.ID)
-	items, err := collect(records.All(ctx, bam.ListOptions{}))
+	items, err := ownerRecords(ctx, api, zone, name)
 	if err != nil {
 		return receipt, err
 	}
@@ -253,7 +254,6 @@ func (p preset) set(cmd *cobra.Command, o *options, api *session, raw string) er
 		}
 	}
 	o.parallelViews = p.forward
-	client := dns.New(api.client)
 	steps, err := workflow.PreflightViews(ctx, views, api.forward != nil && p.forward, func(i int, view int64) ([]step, error) {
 		desired := forwardRoles
 		if !p.forward {
@@ -269,7 +269,7 @@ func (p preset) set(cmd *cobra.Command, o *options, api *session, raw string) er
 			record.preview = p.preview.views[i]
 			scoped.record = &record
 		}
-		changes, err := scoped.planView(ctx, o, api, client, view, name, desired, interfaces)
+		changes, err := scoped.planView(ctx, o, api, view, name, desired, interfaces)
 		if err != nil {
 			if api.forward != nil && p.forward {
 				return nil, fmt.Errorf("视图 %s：%w", api.forward.label(view), err)
@@ -301,7 +301,7 @@ func (p preset) planManagedZone(ctx context.Context, api *session, o *options, v
 	if err != nil {
 		return nil, err
 	}
-	return p.planView(ctx, o, api, dns.New(api.client), view, name, desired, interfaces)
+	return p.planView(ctx, o, api, view, name, desired, interfaces)
 }
 
 func (p preset) desiredRoles(ctx context.Context, api *session, view int64, resolvers []dns.RoleInterface) ([]dns.RoleSpec, error) {
@@ -316,6 +316,18 @@ func (p preset) desiredRoles(ctx context.Context, api *session, view int64, reso
 	if !ok {
 		return nil, invalid("找不到指定的转发方案，请核对 --profile 和配置中的 dns.forward_profiles")
 	}
+	refs, err := api.forwardInterfaces(ctx, profile, resolvers)
+	if err != nil {
+		return nil, err
+	}
+	specs := roleSpecs(refs, profile.Primary, dns.RoleSecondary)
+	for _, ref := range resolvers {
+		specs = append(specs, dns.RoleSpec{RoleType: dns.RoleForwarding, Interfaces: []dns.RoleInterface{ref}})
+	}
+	return specs, nil
+}
+
+func (api *session) forwardInterfaces(ctx context.Context, profile config.ForwardProfile, resolvers []dns.RoleInterface) ([]dns.RoleInterface, error) {
 	refs := make([]dns.RoleInterface, 0, 1+len(profile.Secondaries))
 	for _, id := range append([]int64{profile.Primary}, profile.Secondaries...) {
 		if slices.ContainsFunc(resolvers, func(r dns.RoleInterface) bool { return r.ID == id }) {
@@ -327,11 +339,7 @@ func (p preset) desiredRoles(ctx context.Context, api *session, view int64, reso
 		}
 		refs = append(refs, dns.RoleInterface{ID: id, Type: entry.Type, Role: "SERVICE"})
 	}
-	specs := roleSpecs(refs, profile.Primary, dns.RoleSecondary)
-	for _, ref := range resolvers {
-		specs = append(specs, dns.RoleSpec{RoleType: dns.RoleForwarding, Interfaces: []dns.RoleInterface{ref}})
-	}
-	return specs, nil
+	return refs, nil
 }
 
 func roleSpecs(refs []dns.RoleInterface, primary int64, other dns.RoleType) []dns.RoleSpec {
@@ -349,7 +357,7 @@ func roleSpecs(refs []dns.RoleInterface, primary int64, other dns.RoleType) []dn
 	return out
 }
 
-func (p preset) planView(ctx context.Context, o *options, api *session, client *dns.Client, view int64, name string, desired []dns.RoleSpec, resolvers []dns.RoleInterface) ([]step, error) {
+func (p preset) planView(ctx context.Context, o *options, api *session, view int64, name string, desired []dns.RoleSpec, resolvers []dns.RoleInterface) ([]step, error) {
 	combined := api.forward != nil && !p.replace
 	zone, parentZone, err := locatePresetZone(ctx, api, view, name, combined)
 	exists := err == nil
@@ -361,13 +369,12 @@ func (p preset) planView(ctx context.Context, o *options, api *session, client *
 	}
 	var steps []step
 	if exists && p.replace {
-		inspection, err := inspectZone(ctx, api.client, zone)
+		inspection, err := api.inspectZone(ctx, zone)
 		if err != nil {
 			return nil, err
 		}
-		id := zone.ID
-		remove := deleteStep("delete_zone", id, func(ctx context.Context) error {
-			return client.GlobalZones().Delete(ctx, id, o.writeOptions()...)
+		remove := deleteStep("delete_zone", zone.ID, func(ctx context.Context) error {
+			return api.deleteZone(ctx, inspection.Zone, o.writeOptions())
 		})
 		remove.Detail = inspection
 		steps = append(steps, remove)
@@ -375,7 +382,7 @@ func (p preset) planView(ctx context.Context, o *options, api *session, client *
 	}
 	var roles []zoneRole
 	if exists {
-		roles, err = zoneRoles(ctx, api.client, zone.ID)
+		roles, err = api.zoneRoles(ctx, zone)
 		if err != nil {
 			return nil, err
 		}
@@ -389,17 +396,11 @@ func (p preset) planView(ctx context.Context, o *options, api *session, client *
 		}
 		zone = dns.Zone{Name: name, AbsoluteName: name}
 		steps = append(steps, step{Action: "create_zone", Detail: name, Apply: func(ctx context.Context) (any, error) {
-			zone, err = parent.Create(ctx, spec, optionsWith(o, dns.WithMultiLabelZoneNames(true))...)
-			if err == nil && (zone.ID <= 0 || zone.View.ID != view || zone.Name == "" || !sameName(zone.AbsoluteName, name)) {
-				err = errors.New("BAM 返回的新建区域名称或视图与预期不符")
-			}
+			zone, err = api.createZone(ctx, parent, view, spec, o.writeOptions())
 			return zone, err
 		}})
 	}
-	roleSteps, err := planRoles(o, client, &zone, roles, desired, p.forward)
-	if err != nil {
-		return nil, err
-	}
+	roleSteps := api.planRoles(o, &zone, roles, desired)
 	steps = append(steps, roleSteps...)
 	if p.record != nil && p.record.preview != nil {
 		p.record.preview.zoneEffects(zone, !exists, roles, roleSteps)
@@ -421,20 +422,15 @@ func (p preset) planExistingOrNewRecords(ctx context.Context, api *session, o *o
 	var records []dns.Record
 	if exists {
 		var err error
-		records, err = collect(dns.New(api.client).Records(zone.ID).All(ctx, bam.ListOptions{}))
+		records, err = ownerRecords(ctx, api, *zone, name)
 		if err != nil {
 			return nil, err
 		}
 	}
-	return p.planPresetRecords(ctx, api, o, zone, name, records)
-}
-
-func (p preset) planPresetRecords(ctx context.Context, api *session, o *options, zone *dns.Zone, name string, records []dns.Record) ([]step, error) {
 	if p.record == nil {
 		return p.planApex(o, api, zone, name, records)
 	}
-	scoped := slices.DeleteFunc(records, func(row dns.Record) bool { return !sameName(row.AbsoluteName, name) })
-	return p.record.planA(ctx, api, o, zone, name, scoped)
+	return p.record.planA(ctx, api, o, zone, name, records)
 }
 
 func (p preset) checkExistingRoles(api *session, roles []zoneRole, desired []dns.RoleSpec, resolvers []dns.RoleInterface) error {
@@ -481,23 +477,6 @@ func dnsRoles(ctx context.Context, client *bam.Client, parent string, id int64) 
 	return slices.DeleteFunc(roles, func(role dns.Role) bool { return role.Type != "DNSDeploymentRole" }), nil
 }
 
-func zoneRoles(ctx context.Context, client *bam.Client, id int64) ([]zoneRole, error) {
-	roles, err := dnsRoles(ctx, client, "zones", id)
-	if err != nil {
-		return nil, err
-	}
-	dnsClient := dns.New(client)
-	var out []zoneRole
-	for _, role := range roles {
-		refs, err := collect(dnsClient.RoleInterfaces(role.ID).All(ctx, bam.ListOptions{}))
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, zoneRole{ID: role.ID, Type: role.RoleType, Interfaces: refs})
-	}
-	return out, nil
-}
-
 func sameName(a, b string) bool {
 	return strings.EqualFold(strings.TrimSuffix(a, "."), strings.TrimSuffix(b, "."))
 }
@@ -505,9 +484,6 @@ func sameName(a, b string) bool {
 func (p preset) planApex(o *options, api *session, zone *dns.Zone, name string, records []dns.Record) ([]step, error) {
 	var matches []dns.Record
 	for _, record := range records {
-		if !sameName(record.AbsoluteName, name) {
-			continue
-		}
 		if record.Type == string(dns.Alias) || record.Type == string(dns.Host) && (p.kind == "A" || p.kind == "AAAA") {
 			return nil, errors.New("区域顶点已有冲突记录，如需重建，请先用 --force --dry-run 查看影响范围")
 		}
@@ -526,7 +502,7 @@ func (p preset) planApex(o *options, api *session, zone *dns.Zone, name string, 
 		}
 		changes := dns.GenericChanges{RData: bam.Set(p.data)}
 		return []step{{Action: "update_apex_record", ObjectID: record.ID, Detail: p.data, Apply: func(ctx context.Context) (any, error) {
-			updated, err := dns.New(api.client).Records(zone.ID).Update(ctx, record.ID, changes, optionsWith(o, dns.WithSameNameAsZone(true))...)
+			updated, err := api.updateRecord(ctx, *zone, record, changes, optionsWith(o, dns.WithSameNameAsZone(true)))
 			return updated.ID, err
 		}}}, nil
 	}

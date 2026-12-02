@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/netip"
-	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -74,8 +73,7 @@ func (o *options) rangeAction(cmd *cobra.Command, api *session, action string, a
 	if err != nil {
 		return err
 	}
-	ranges := dhcp.New(api.client).Ranges(network.ID)
-	entries, err := networkRanges(ctx, api.client, network.ID)
+	entries, err := api.networkRanges(ctx, network)
 	if err != nil {
 		return err
 	}
@@ -94,33 +92,27 @@ func (o *options) rangeAction(cmd *cobra.Command, api *session, action string, a
 	case "get":
 		return emit(cmd, o, item)
 	case "delete":
-		return o.applyDHCP(cmd, api, networkScope(network), deleteStep("delete_range", id, func(ctx context.Context) error { return ranges.Delete(ctx, id, o.writeOptions()...) }))
+		return o.applyDHCP(cmd, api, networkScope(network), deleteStep("delete_range", id, func(ctx context.Context) error {
+			return api.deleteRange(ctx, network, id, o.writeOptions()...)
+		}))
 	default:
-		changes := dhcp.RangeChanges{Name: changed(cmd, "name", input.name)}
+		var interval ipam.AddressRange
 		if input.start != "" {
-			interval, err := input.interval(prefix, network.Gateway)
+			interval, err = input.interval(prefix, network.Gateway)
 			if err != nil {
 				return err
 			}
-			if _, err := checkOverlap(entries, interval, id); err != nil {
+			gateways, err := api.rangeGateways(ctx, network)
+			if err != nil {
 				return err
 			}
-			changes.Range = bam.Set(dhcp.Between(interval.Start, interval.End))
+			if err := validatePoolResize(item, entries, interval, gateways); err != nil {
+				return err
+			}
 		}
-		return o.applyDHCP(cmd, api, networkScope(network), step{Action: "update_range", ObjectID: id, Apply: func(ctx context.Context) (any, error) {
-			return ranges.Update(ctx, id, changes, o.writeOptions()...)
-		}})
+		change := o.updateRangeStep(api, network, item.ID, interval, changed(cmd, "name", input.name))
+		return o.applyDHCP(cmd, api, networkScope(network), change)
 	}
-}
-
-func networkRanges(ctx context.Context, client *bam.Client, networkID int64) ([]dhcp.Range, error) {
-	// BAM 9.6 rejects type filters on this child endpoint.
-	collection := bam.ChildCollection[dhcp.Range](client, "networks", networkID, "ranges")
-	entries, err := collect(collection.All(ctx, bam.ListOptions{}))
-	if err != nil {
-		return nil, err
-	}
-	return slices.DeleteFunc(entries, func(entry dhcp.Range) bool { return entry.Type != "IPv4DHCPRange" }), nil
 }
 
 func (o *options) addRange(cmd *cobra.Command, api *session, cidr string, input rangeInput) error {
@@ -149,31 +141,32 @@ func (o *options) addRange(cmd *cobra.Command, api *session, cidr string, input 
 	if err != nil {
 		return err
 	}
-	client := dhcp.New(api.client)
 	if existing.ID > 0 {
-		entries, err := networkRanges(ctx, api.client, existing.ID)
+		entries, err := api.networkRanges(ctx, existing)
 		if err != nil {
 			return err
 		}
-		unchanged, err := checkOverlap(entries, interval, 0)
+		match, err := checkOverlap(entries, interval, 0)
 		if err != nil {
 			return err
 		}
-		if unchanged {
-			if cmd.Flags().Changed("name") {
-				for _, entry := range entries {
-					if entry.Range == interval.String() && entry.Name != input.name {
-						return errors.New("地址池已存在且名称不同，请用 dhcp range update 修改")
-					}
-				}
+		if match != nil {
+			if cmd.Flags().Changed("name") && match.Name != input.name {
+				return errors.New("地址池已存在且名称不同，请用 dhcp range update 修改")
 			}
 			return o.applyDHCP(cmd, api, plan.scope)
 		}
+		gateways, err := api.rangeGateways(ctx, existing)
+		if err != nil {
+			return err
+		}
+		if err := excludePoolRouters(interval, gateways); err != nil {
+			return err
+		}
 	}
-	spec := dhcp.RangeSpec{Name: input.name, Range: dhcp.Between(interval.Start, interval.End)}
 	network := plan.network
 	plan.steps = append(plan.steps, step{Action: "create_range", Detail: interval.String(), Apply: func(ctx context.Context) (any, error) {
-		return client.Ranges(network.ID).Create(ctx, spec, o.writeOptions()...)
+		return api.createRange(ctx, network.ID, interval, changed(cmd, "name", input.name), o.writeOptions()...)
 	}})
 	return o.applyDHCP(cmd, api, plan.scope, plan.steps...)
 }
@@ -200,22 +193,23 @@ func (r rangeInput) interval(p netip.Prefix, gateway *netip.Addr) (ipam.AddressR
 	return result, nil
 }
 
-func checkOverlap(entries []dhcp.Range, interval ipam.AddressRange, skip int64) (bool, error) {
-	exact := false
-	for _, item := range entries {
+func checkOverlap(entries []dhcp.Range, interval ipam.AddressRange, skip int64) (*dhcp.Range, error) {
+	var exact *dhcp.Range
+	for i := range entries {
+		item := &entries[i]
 		if item.ID == skip {
 			continue
 		}
 		current, err := parsePoolRange(item.Range)
 		if err != nil {
-			return false, err
+			return nil, err
 		}
-		if skip == 0 && current == interval && !exact {
-			exact = true
+		if skip == 0 && current == interval && exact == nil {
+			exact = item
 			continue
 		}
 		if interval.Start.Compare(current.End) <= 0 && current.Start.Compare(interval.End) <= 0 {
-			return false, errors.New("指定范围与现有 DHCP 地址池重叠")
+			return nil, errors.New("指定范围与现有 DHCP 地址池重叠")
 		}
 	}
 	return exact, nil

@@ -3,6 +3,7 @@ package cli_test
 import (
 	"bytes"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -47,8 +48,8 @@ func TestPoolResultSavedRangeAndDetail(t *testing.T) {
 			}
 			code, out, errs := invokeHuman(t, path, args...)
 			if code != 0 || errs != "" || !strings.Contains(out, "已保存") || !strings.Contains(out, "尚未部署") ||
-				!strings.Contains(out, "dhcp-a") || !strings.Contains(out, "192.0.2.10-192.0.2.20") ||
-				strings.Contains(out, "192.0.2.1-192.0.2.200") || strings.Contains(out, `"type"`) || strings.Contains(out, "任务") {
+				!strings.Contains(out, "dhcp-a") || !strings.Contains(out, "192.0.2.1-192.0.2.200") ||
+				strings.Contains(out, `"type"`) || strings.Contains(out, "任务") {
 				t.Fatalf("exit %d, stdout %q, stderr %s", code, out, errs)
 			}
 			if detail {
@@ -84,15 +85,35 @@ func TestPoolResultUsesExistingSelectedRangeAndNetworkOptions(t *testing.T) {
 	}
 }
 
-func TestPoolResultUsesReturnedDNSValues(t *testing.T) {
-	path, _ := mockDHCPTargets(t, map[string]string{
-		"GET /networks/61/deploymentOptions": resourcePage(previewDNS),
-		"GET /deploymentOptions/64":          previewDNS,
-		"PUT /deploymentOptions/64":          `{"id":64,"type":"DHCPv4ClientOption","code":6,"value":["192.0.2.69","192.0.2.68"]}`,
-	}, "")
-	code, out, errs := invokeHuman(t, path, "dhcp-pool", "update", dhcpCIDR, "--dns", "192.0.2.70", "--no-deploy")
-	if code != 0 || errs != "" || !strings.Contains(out, "192.0.2.69、192.0.2.68") || strings.Contains(out, "192.0.2.70") {
-		t.Fatalf("exit %d, stdout %s, stderr %s", code, out, errs)
+func TestPoolReceiptConflictsStopDeployment(t *testing.T) {
+	for _, tc := range []struct {
+		name, route, receipt, id string
+		args                     []string
+		reads                    map[string]string
+	}{
+		{"old range after resize", "PUT /ranges/62", dhcpPool, "62",
+			[]string{"dhcp-pool", "update", dhcpCIDR, "--start", "192.0.2.10", "--end", "192.0.2.23"}, nil},
+		{"different range after creation", "POST /networks/61/ranges", dhcpPool, "62",
+			[]string{"dhcp", "range", "add", dhcpCIDR, "--start", "192.0.2.25", "--end", "192.0.2.30"}, nil},
+		{"changed DNS preference order", "PUT /deploymentOptions/64", previewDNS, "64",
+			[]string{"dhcp-pool", "update", dhcpCIDR, "--dns", "192.0.2.54,192.0.2.53"}, map[string]string{
+				"GET /networks/61/deploymentOptions": resourcePage(previewDNS), "GET /deploymentOptions/64": previewDNS,
+			}},
+		{"null DNS after creation", "POST /networks/61/deploymentOptions", `{"id":64,"type":"DHCPv4ClientOption","code":6,"value":null}`, "64",
+			[]string{"dhcp-pool", "update", dhcpCIDR, "--dns", "192.0.2.53"}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.reads == nil {
+				tc.reads = make(map[string]string)
+			}
+			tc.reads[tc.route] = tc.receipt
+			path, calls := mockDHCPTargets(t, tc.reads, "")
+			code, out, errs := invoke(t, path, tc.args...)
+			if code != 1 || errs == "" || !strings.Contains(out, `"state":"unconfirmed"`) ||
+				!strings.Contains(out, `"result":{"id":`+tc.id) || !slices.Equal(writeCalls(calls()), []string{tc.route}) {
+				t.Fatalf("exit %d, writes %v, result %s, stderr %s", code, writeCalls(calls()), out, errs)
+			}
+		})
 	}
 }
 

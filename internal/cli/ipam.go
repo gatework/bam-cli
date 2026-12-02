@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
+	"iter"
 	"net/netip"
 	"slices"
 	"strings"
@@ -50,11 +52,8 @@ func usable(prefix netip.Prefix, addr netip.Addr) bool {
 
 func (api *session) networkByIP(ctx context.Context, addr netip.Addr) (ipam.Network, error) {
 	client := ipam.New(api.client)
-	networks, err := collect(client.NetworksContaining(ctx, api.settings.BAM.ConfigurationID, addr, bam.ListOptions{}))
-	if err != nil {
-		return ipam.Network{}, err
-	}
-	return identify(networks, func(n ipam.Network) bool {
+	networks := client.NetworksContaining(ctx, api.settings.BAM.ConfigurationID, addr, bam.ListOptions{})
+	return oneIPAMMatch(networks, func(n ipam.Network) bool {
 		p, err := prefix4(n.Range)
 		return err == nil && n.Type == "IPv4Network" && p.Contains(addr) && n.Configuration.ID == api.settings.BAM.ConfigurationID && n.ID > 0
 	})
@@ -62,13 +61,32 @@ func (api *session) networkByIP(ctx context.Context, addr netip.Addr) (ipam.Netw
 
 func (api *session) networkByCIDR(ctx context.Context, p netip.Prefix) (ipam.Network, error) {
 	filters := bam.ListOptions{Where: bam.And(bam.MatchID("configuration.id", api.settings.BAM.ConfigurationID), bam.Match("range", p.String()), bam.Match("type", "IPv4Network"))}
-	networks, err := collect(ipam.New(api.client).GlobalNetworks().All(ctx, filters))
-	if err != nil {
-		return ipam.Network{}, err
-	}
-	return identify(networks, func(n ipam.Network) bool {
+	networks := ipam.New(api.client).GlobalNetworks().All(ctx, filters)
+	return oneIPAMMatch(networks, func(n ipam.Network) bool {
 		return n.Type == "IPv4Network" && n.Range == p.String() && n.Configuration.ID == api.settings.BAM.ConfigurationID && n.ID > 0
 	})
+}
+
+// One match needs the whole collection. Two prove ambiguity immediately.
+func oneIPAMMatch[T any](rows iter.Seq2[T, error], matches func(T) bool) (T, error) {
+	var match, zero T
+	var found bool
+	for row, err := range rows {
+		if err != nil {
+			return zero, err
+		}
+		if !matches(row) {
+			continue
+		}
+		if found {
+			return zero, bam.ErrAmbiguous
+		}
+		match, found = row, true
+	}
+	if !found {
+		return zero, bam.ErrNotFound
+	}
+	return match, nil
 }
 
 func ipamCommands(o *options) *cobra.Command {
@@ -127,14 +145,46 @@ func (o *options) getMACAddresses(cmd *cobra.Command, api *session, raw string) 
 	if err != nil {
 		return invalid("请输入有效的 IPv4 或 MAC 地址")
 	}
-	found, err := collect(ipam.New(api.client).AddressesByMAC(cmd.Context(), api.settings.BAM.ConfigurationID, mac, bam.ListOptions{}))
-	if err != nil {
-		if !errors.Is(err, bam.ErrNotFound) {
-			return err
-		}
-		found = []ipam.Address{}
+	ctx := cmd.Context()
+	client := ipam.New(api.client)
+	configuration := api.settings.BAM.ConfigurationID
+	device, err := client.LookupMAC(ctx, configuration, mac)
+	if errors.Is(err, bam.ErrNotFound) {
+		return emit(cmd, o, []ipam.Address{})
 	}
-	return emit(cmd, o, found)
+	if err != nil {
+		return err
+	}
+	if device.ID <= 0 || device.Type != "MACAddress" || device.Address != mac ||
+		device.Configuration.ID != 0 && device.Configuration.ID != configuration {
+		return errors.New("返回的 MAC 资源与所查硬件地址或当前配置不符")
+	}
+	return emitIPAMList(cmd, o, client.AddressesForMAC(device.ID).All(ctx, bam.ListOptions{}), func(a ipam.Address) (ipam.Address, error) {
+		if a.ID <= 0 || a.Configuration.ID != 0 && a.Configuration.ID != configuration ||
+			!(a.Type == "IPv4Address" && a.Address.Is4() || a.Type == "IPv6Address" && a.Address.Is6()) {
+			return a, fmt.Errorf("MAC 关联地址 ID %d 的类型、地址或配置不符", a.ID)
+		}
+		return a, nil
+	})
+}
+
+// Read commands can report individually verified rows when a later page fails.
+func emitIPAMList[T, R any](cmd *cobra.Command, o *options, rows iter.Seq2[T, error], checked func(T) (R, error)) error {
+	items := []R{}
+	for item, err := range rows {
+		var result R
+		if err == nil {
+			result, err = checked(item)
+		}
+		if err != nil {
+			if len(items) == 0 {
+				return err
+			}
+			return errors.Join(emit(cmd, o, items), err)
+		}
+		items = append(items, result)
+	}
+	return emit(cmd, o, items)
 }
 
 type addressLookup struct {
@@ -167,7 +217,7 @@ func (o *options) getIPAddress(cmd *cobra.Command, args []string, api *session) 
 
 func (api *session) address(ctx context.Context, addr netip.Addr) (ipam.Address, error) {
 	a, err := ipam.New(api.client).LookupIP(ctx, api.settings.BAM.ConfigurationID, addr)
-	if err == nil && (a.Address != addr || a.Configuration.ID != api.settings.BAM.ConfigurationID || a.ID <= 0) {
+	if err == nil && (a.Type != "IPv4Address" || a.Address != addr || a.Configuration.ID != api.settings.BAM.ConfigurationID || a.ID <= 0) {
 		err = errors.New("返回的地址不在所选作用域内")
 	}
 	return a, err
@@ -214,11 +264,14 @@ func (o *options) networkAction(cmd *cobra.Command, api *session, action string,
 	ctx := cmd.Context()
 	client := ipam.New(api.client)
 	if action == "list" {
-		list, err := collect(client.GlobalNetworks().All(ctx, bam.ListOptions{Where: bam.And(bam.MatchID("configuration.id", api.settings.BAM.ConfigurationID), bam.Match("type", "IPv4Network"))}))
-		if err != nil {
-			return err
-		}
-		return emit(cmd, o, list)
+		configuration := api.settings.BAM.ConfigurationID
+		filter := bam.And(bam.MatchID("configuration.id", configuration), bam.Match("type", "IPv4Network"))
+		return emitIPAMList(cmd, o, client.GlobalNetworks().All(ctx, bam.ListOptions{Where: filter}), func(n ipam.Network) (ipam.Network, error) {
+			if _, err := prefix4(n.Range); err != nil || n.Type != "IPv4Network" || n.ID <= 0 || n.Configuration.ID != configuration {
+				return n, fmt.Errorf("网段 ID %d 的类型、范围或配置与查询不符", n.ID)
+			}
+			return n, nil
+		})
 	}
 	if action == "get" && !strings.Contains(args[0], "/") {
 		addr, err := ipv4(args[0])
@@ -274,6 +327,15 @@ func (o *options) existingNetwork(cmd *cobra.Command, api *session, client *ipam
 		}
 		changes := ipam.NetworkChanges{Name: changed(cmd, "name", input.name)}
 		if spec.Gateway != nil && input.gateway != "" {
+			if network.Gateway == nil || *network.Gateway != *spec.Gateway {
+				ranges, err := api.networkRanges(cmd.Context(), network)
+				if err != nil {
+					return err
+				}
+				if err := verifyPoolGateway(cmd.Context(), api, network, *spec.Gateway, ranges); err != nil {
+					return err
+				}
+			}
 			changes.Gateway = bam.Set(*spec.Gateway)
 		}
 		return o.applyDHCP(cmd, api, networkScope(network), step{Action: "update_network", ObjectID: network.ID, Apply: func(ctx context.Context) (any, error) {
@@ -360,13 +422,10 @@ func (o *options) planBlock(ctx context.Context, api *session, client *ipam.Clie
 	if err != nil {
 		return nil, nil, err
 	}
-	listed, err := collect(client.GlobalBlocks().All(ctx, bam.ListOptions{Where: bam.And(
+	listed := client.GlobalBlocks().All(ctx, bam.ListOptions{Where: bam.And(
 		bam.MatchID("configuration.id", configuration), bam.Match("range", parent.String()), bam.Match("type", "IPv4Block"),
-	)}))
-	if err != nil {
-		return nil, nil, err
-	}
-	block, err := identify(listed, func(entry ipam.Block) bool {
+	)})
+	block, err := oneIPAMMatch(listed, func(entry ipam.Block) bool {
 		return entry.Type == "IPv4Block" && matchesBlockPrefix(entry.Range, parent) && entry.Configuration.ID == configuration && entry.ID > 0
 	})
 	if err == nil {

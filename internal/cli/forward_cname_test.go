@@ -2,8 +2,13 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -11,6 +16,12 @@ import (
 	"time"
 
 	wire "github.com/miekg/dns"
+	"github.com/spf13/cobra"
+
+	"github.com/gatework/bam"
+	"github.com/gatework/bam-cli/internal/config"
+	"github.com/gatework/bam/deployment"
+	"github.com/gatework/bam/dns"
 )
 
 func TestExpandForwardCNAMEFollowsBranchesWithoutForcingDiscoveredZones(t *testing.T) {
@@ -64,6 +75,87 @@ func TestExpandForwardCNAMERejectsLoop(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "循环") {
 		t.Fatalf("expected loop error, got %v", err)
+	}
+}
+
+func TestExplicitForwardCNAMEGroupPreflight(t *testing.T) {
+	t.Parallel()
+	const alias, target, other = "alias.example.test", "target.example.test", "other.example.test"
+	for _, tc := range []struct {
+		name, fail string
+		hasEdge    bool
+	}{
+		{"target fails", target, true},
+		{"unrelated root fails in same group", other, true},
+		{"independent roots", target, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			roots := domainTasks("forward", []string{alias, target, other})
+			roots[1].Force = true
+			tasks, err := expandForwardCNAME(t.Context(), roots, func(_ context.Context, name string) ([]string, error) {
+				if tc.hasEdge && name == alias {
+					return []string{target}, nil
+				}
+				return nil, nil
+			})
+			if err != nil || len(tasks) != len(roots) || !tasks[1].Force {
+				t.Fatalf("explicit roots %v, err %v", tasks, err)
+			}
+
+			var zones, deployments atomic.Int64
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case r.Method == http.MethodGet && r.URL.Path == "/api/v2/zones":
+					if strings.Contains(r.URL.Query().Get("filter"), tc.fail) {
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					fmt.Fprint(w, `{"count":0,"data":[]}`)
+				case r.Method == http.MethodPost && r.URL.Path == "/api/v2/views/10/zones":
+					var spec dns.ZoneSpec
+					if err := json.NewDecoder(r.Body).Decode(&spec); err != nil {
+						t.Error(err)
+					}
+					fmt.Fprintf(w, `{"id":%d,"type":"Zone","name":%q,"absoluteName":%q,"view":{"id":10}}`,
+						90+zones.Add(1), spec.AbsoluteName, spec.AbsoluteName)
+				case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/deploymentRoles"):
+					fmt.Fprint(w, `{"id":70,"type":"DNSDeploymentRole"}`)
+				case r.Method == http.MethodPost && r.URL.Path == "/api/v2/servers/200/deployments":
+					deployments.Add(1)
+					fmt.Fprint(w, `{"id":80,"type":"FullDeployment","state":"QUEUED"}`)
+				default:
+					t.Errorf("unexpected %s %s", r.Method, r.URL)
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer server.Close()
+			client, err := bam.New(server.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			api := &session{client: client, forward: newForwardMetadata()}
+			api.forward.views[10] = dns.View{ID: 10}
+			api.forward.interfaces[102] = deployment.Interface{ID: 102, Type: "NetworkInterface"}
+			api.forward.resolvers = []deployment.Interface{{ID: 101, Type: "NetworkInterface"}}
+			api.forward.targets = []deploymentTarget{{ServerID: 200}}
+			api.settings.DNS.ForwardProfiles = map[string]config.ForwardProfile{"global": {Primary: 102}}
+			cmd := &cobra.Command{Use: "forward"}
+			cmd.SetContext(t.Context())
+			cmd.SetOut(io.Discard)
+			opts := &options{json: true, quiet: true}
+			opts.forwardOutput = newForwardOutput(cmd, opts, "global")
+			plan := preset{forward: true, profile: "global", views: []int64{10}}
+			err = runForwardGroup(cmd, opts, &commandSession{api: api}, plan, tasks)
+			wantZones, wantDeployments := int64(2), int64(1)
+			if tc.hasEdge {
+				wantZones, wantDeployments = 0, 0
+			}
+			if err == nil || zones.Load() != wantZones || deployments.Load() != wantDeployments {
+				t.Fatalf("zones %d, deployments %d, err %v", zones.Load(), deployments.Load(), err)
+			}
+		})
 	}
 }
 

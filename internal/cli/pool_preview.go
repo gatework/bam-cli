@@ -118,8 +118,8 @@ func (p poolReport) optionField(label string, code uint8) poolField {
 }
 
 func poolOptionValue(value bam.Value) string {
-	var values []netip.Addr
-	if err := value.Decode(&values); err != nil || values == nil {
+	values, err := poolOptionAddresses(value)
+	if err != nil {
 		return "BAM 选项值无法识别"
 	}
 	if len(values) == 0 {
@@ -127,9 +127,6 @@ func poolOptionValue(value bam.Value) string {
 	}
 	addresses := make([]string, len(values))
 	for i, addr := range values {
-		if !addr.Is4() {
-			return "BAM 选项值无法识别"
-		}
 		addresses[i] = addr.String()
 	}
 	return strings.Join(addresses, "、")

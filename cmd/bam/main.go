@@ -23,6 +23,10 @@ func run() int {
 		defer stop()
 		return cache.RunWorker(ctx, os.Stdin, os.Stdout)
 	}
+	// Report a closed stdout pipe through the CLI writer and its documented exit status.
+	brokenPipe := make(chan os.Signal, 1)
+	signal.Notify(brokenPipe, syscall.SIGPIPE)
+	defer signal.Stop(brokenPipe)
 	return ncli.RunProcess(func(ctx context.Context) int {
 		return cli.Run(ctx, os.Args[1:], os.Stdout, os.Stderr)
 	})

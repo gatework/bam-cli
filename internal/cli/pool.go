@@ -133,25 +133,15 @@ func (o *options) showPool(cmd *cobra.Command, args []string, api *session) erro
 	if err != nil {
 		return err
 	}
-	ranges, err := networkRanges(ctx, api.client, network.ID)
+	ranges, err := api.networkRanges(ctx, network)
 	if err != nil {
 		return err
 	}
-	options, err := networkPoolOptions(ctx, api, network.ID)
+	options, err := api.networkPoolOptions(ctx, network.ID)
 	if err != nil {
 		return err
 	}
 	return emit(cmd, o, poolStatus{Network: network, Ranges: ranges, Options: options})
-}
-
-func networkPoolOptions(ctx context.Context, api *session, id int64) ([]dhcp.Option, error) {
-	options, err := collect(bam.ChildCollection[dhcp.Option](api.client, "networks", id, "deploymentOptions").All(ctx, bam.ListOptions{}))
-	if err != nil {
-		return nil, err
-	}
-	return slices.DeleteFunc(options, func(option dhcp.Option) bool {
-		return option.Type != "DHCPv4ClientOption" || option.Code != 3 && option.Code != 6
-	}), nil
 }
 
 func writePoolStatus(w io.Writer, status poolStatus) error {
@@ -195,11 +185,11 @@ func planPool(ctx context.Context, api *session, o *options, raw string, input p
 	var entries []dhcp.Range
 	var options []dhcp.Option
 	if !newNetwork {
-		entries, err = networkRanges(ctx, api.client, network.ID)
+		entries, err = api.networkRanges(ctx, network)
 		if err != nil {
 			return poolPlan{}, err
 		}
-		options, err = networkPoolOptions(ctx, api, network.ID)
+		options, err = api.networkPoolOptions(ctx, network.ID)
 		if err != nil {
 			return poolPlan{}, err
 		}
@@ -224,9 +214,12 @@ func planPool(ctx context.Context, api *session, o *options, raw string, input p
 			return ipam.New(api.client).GlobalNetworks().Update(ctx, network.ID, ipam.NetworkChanges{Gateway: bam.Set(gateway)}, o.writeOptions()...)
 		}})
 	}
-	protected, err := poolRouters(network, gateway, options)
-	if err != nil {
-		return poolPlan{}, err
+	var protected []netip.Addr
+	if input.start != "" || !input.update && len(entries) == 0 {
+		protected, err = poolRouters(network, gateway, options)
+		if err != nil {
+			return poolPlan{}, err
+		}
 	}
 	rangeChange, err := input.planRange(api, o, prefix, entries, protected, plan.network)
 	if err != nil {
@@ -252,7 +245,7 @@ func (input poolRequest) planRange(api *session, o *options, prefix netip.Prefix
 		return step{}, err
 	}
 	return step{Action: "create_range", Detail: interval.String(), Apply: func(ctx context.Context) (any, error) {
-		return dhcp.New(api.client).Ranges(network.ID).Create(ctx, dhcp.RangeSpec{Range: dhcp.Between(interval.Start, interval.End)}, o.writeOptions()...)
+		return api.createRange(ctx, network.ID, interval, bam.Field[string]{}, o.writeOptions()...)
 	}}, nil
 }
 
@@ -274,13 +267,7 @@ func (input poolRequest) updateRange(api *session, o *options, prefix netip.Pref
 	if err != nil {
 		return step{}, err
 	}
-	if slices.ContainsFunc(gateways, interval.Contains) {
-		return step{}, invalid("新范围包含网关地址")
-	}
-	if _, err := checkOverlap(entries, interval, entry.ID); err != nil {
-		return step{}, err
-	}
-	if err := validatePoolExclusions(entry, interval); err != nil {
+	if err := validatePoolResize(entry, entries, interval, gateways); err != nil {
 		return step{}, err
 	}
 	current, err := parsePoolRange(entry.Range)
@@ -290,17 +277,31 @@ func (input poolRequest) updateRange(api *session, o *options, prefix netip.Pref
 	if interval == current {
 		return step{}, nil
 	}
-	return step{Action: "update_range", ObjectID: entry.ID, Detail: interval.String(), Apply: func(ctx context.Context) (any, error) {
-		changes := dhcp.RangeChanges{Range: bam.Set(dhcp.Between(interval.Start, interval.End))}
-		return dhcp.New(api.client).Ranges(network.ID).Update(ctx, entry.ID, changes, o.writeOptions()...)
-	}}, nil
+	return o.updateRangeStep(api, *network, entry.ID, interval, bam.Field[string]{}), nil
+}
+
+func validatePoolResize(entry dhcp.Range, entries []dhcp.Range, interval ipam.AddressRange, gateways []netip.Addr) error {
+	if _, err := checkOverlap(entries, interval, entry.ID); err != nil {
+		return err
+	}
+	if err := validatePoolExclusions(entry, interval); err != nil {
+		return usageError{err}
+	}
+	return excludePoolRouters(interval, gateways)
+}
+
+func excludePoolRouters(interval ipam.AddressRange, gateways []netip.Addr) error {
+	if slices.ContainsFunc(gateways, interval.Contains) {
+		return invalid("地址池范围包含网关地址")
+	}
+	return nil
 }
 
 func validatePoolExclusions(entry dhcp.Range, interval ipam.AddressRange) error {
 	for _, value := range entry.ExclusionRanges {
 		exclusion, err := parsePoolRange(value)
 		if err != nil || !interval.Contains(exclusion.Start) || !interval.Contains(exclusion.End) {
-			return invalid("新范围无法保留现有排除地址，请核对池的排除范围")
+			return errors.New("新范围无法保留现有排除地址，请核对池的排除范围")
 		}
 	}
 	return nil
@@ -346,17 +347,19 @@ func poolInterval(prefix netip.Prefix, input rangeInput, entries []dhcp.Range, g
 		return interval, false, err
 	}
 	exact, err := checkOverlap(entries, interval, 0)
-	if err != nil || exact {
+	if err != nil || exact != nil {
 		return interval, false, err
 	}
-	for _, gateway := range gateways {
-		if interval.Contains(gateway) && input.start == "" {
-			switch gateway {
-			case interval.Start:
-				interval.Start = interval.Start.Next()
-			case interval.End:
-				interval.End = interval.End.Prev()
-			}
+	if input.start == "" {
+		routers := make(map[netip.Addr]bool, len(gateways))
+		for _, gateway := range gateways {
+			routers[gateway] = true
+		}
+		for routers[interval.Start] && interval.Start.Compare(interval.End) <= 0 {
+			interval.Start = interval.Start.Next()
+		}
+		for routers[interval.End] && interval.Start.Compare(interval.End) <= 0 {
+			interval.End = interval.End.Prev()
 		}
 	}
 	if interval.Validate() != nil || slices.ContainsFunc(gateways, interval.Contains) {
@@ -410,24 +413,48 @@ func poolContains(raw string, address netip.Addr) (bool, error) {
 	return interval.Contains(address), nil
 }
 
-func poolRouters(network ipam.Network, gateway netip.Addr, options []dhcp.Option) ([]netip.Addr, error) {
-	if gateway.IsValid() {
-		return []netip.Addr{gateway}, nil
+func (api *session) rangeGateways(ctx context.Context, network ipam.Network) ([]netip.Addr, error) {
+	options, err := api.networkPoolOptions(ctx, network.ID)
+	if err != nil {
+		return nil, err
 	}
+	return poolRouters(network, netip.Addr{}, options)
+}
+
+// An explicit gateway replaces the network gateway and the unscoped Option 3.
+// Server-specific options keep their own router addresses.
+func poolRouters(network ipam.Network, gateway netip.Addr, options []dhcp.Option) ([]netip.Addr, error) {
 	var result []netip.Addr
-	if network.Gateway != nil {
+	if gateway.IsValid() {
+		result = append(result, gateway)
+	} else if network.Gateway != nil {
 		result = append(result, *network.Gateway)
 	}
 	for _, option := range options {
-		if option.Type == "DHCPv4ClientOption" && option.Code == 3 {
-			var values []netip.Addr
-			if err := option.Value.Decode(&values); err != nil {
-				return nil, fmt.Errorf("无法读取现有 DHCP 网关：%w", err)
-			}
-			result = append(result, values...)
+		if option.Type != "DHCPv4ClientOption" || option.Code != 3 {
+			continue
 		}
+		if gateway.IsValid() && option.ServerScope == nil {
+			continue
+		}
+		values, err := poolOptionAddresses(option.Value)
+		if err != nil {
+			return nil, fmt.Errorf("无法读取现有 DHCP 网关：%w", err)
+		}
+		result = append(result, values...)
 	}
 	return result, nil
+}
+
+func poolOptionAddresses(value bam.Value) ([]netip.Addr, error) {
+	var values []netip.Addr
+	if err := value.Decode(&values); err != nil {
+		return nil, err
+	}
+	if values == nil || slices.ContainsFunc(values, func(addr netip.Addr) bool { return !addr.Is4() }) {
+		return nil, errors.New("DHCPv4 选项需要 IPv4 地址列表")
+	}
+	return values, nil
 }
 
 func poolOptionSteps(api *session, o *options, network *ipam.Network, options []dhcp.Option, gateway netip.Addr, dns []netip.Addr) ([]step, error) {
@@ -460,24 +487,20 @@ func poolOptionSteps(api *session, o *options, network *ipam.Network, options []
 
 func poolOptionStep(api *session, o *options, network *ipam.Network, options []dhcp.Option, spec dhcp.ClientOptionSpec, wanted []netip.Addr) (step, bool, error) {
 	current, err := localPoolOption(options, spec.Code)
-	client := dhcp.New(api.client)
 	if errors.Is(err, bam.ErrNotFound) {
 		return step{Action: "create_dhcp_option", Detail: spec, Apply: func(ctx context.Context) (any, error) {
-			return client.NetworkOptions(network.ID).Create(ctx, spec, o.writeOptions()...)
+			return api.writePoolOption(ctx, network.ID, 0, spec, wanted, o.writeOptions()...)
 		}}, true, nil
 	}
 	if err != nil {
 		return step{}, false, err
-	}
-	if current.ID <= 0 || current.Configuration.ID != 0 && current.Configuration.ID != api.settings.BAM.ConfigurationID {
-		return step{}, false, errors.New("DHCP 选项不属于目标网段")
 	}
 	var values []netip.Addr
 	if err := current.Value.Decode(&values); err != nil {
 		return step{}, false, fmt.Errorf("无法读取 DHCP Option %d：%w", spec.Code, err)
 	}
 	return step{Action: "update_dhcp_option", ObjectID: current.ID, Detail: spec, Apply: func(ctx context.Context) (any, error) {
-		return client.NetworkOptions(network.ID).Update(ctx, current.ID, dhcp.OptionChanges{Value: bam.Set(spec.Value)}, o.writeOptions()...)
+		return api.writePoolOption(ctx, network.ID, current.ID, spec, wanted, o.writeOptions()...)
 	}}, !slices.Equal(values, wanted), nil
 }
 

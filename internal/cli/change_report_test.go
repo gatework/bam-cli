@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gatework/bam"
+	"github.com/gatework/bam/deployment"
 	"github.com/gatework/bam/ipam"
 )
 
@@ -52,5 +54,38 @@ func TestFixedBindingReport(t *testing.T) {
 	if !strings.Contains(out.String(), "192.0.2.20 已固化") || !strings.Contains(out.String(), "BAM 目标 ID 200") ||
 		!strings.Contains(out.String(), "任务 42") || !strings.Contains(out.String(), "DHCP - Role is not defined") {
 		t.Fatalf("missing deployment failure details: %s", &out)
+	}
+}
+
+func BenchmarkDeploymentTargetInventory(b *testing.B) {
+	const count = 1024
+	interfaces := make([]deployment.Interface, 0, 2*count)
+	servers := make([]deployment.Server, count)
+	for i := range servers {
+		id := int64(i + 1)
+		servers[i].ID = id
+		entry := deployment.Interface{Server: bam.Reference{ID: id}, ManagementAddress: netip.AddrFrom4([4]byte{10, 1, byte(i >> 8), byte(i)})}
+		interfaces = append(interfaces, entry, entry)
+	}
+	for b.Loop() {
+		addresses := managementAddresses(interfaces, len(servers))
+		for _, server := range servers {
+			if targetForServer(server, addresses[server.ID]).ServerIP == "" {
+				b.Fatal("missing management address")
+			}
+		}
+	}
+}
+
+func TestDeploymentManagementAddressConsensus(t *testing.T) {
+	var entries []deployment.Interface
+	for i, addrs := range [][]string{{"192.0.2.10", "::ffff:192.0.2.10"}, {"::", "192.0.2.20", "192.0.2.21", "192.0.2.20"}, {"0.0.0.0", "::"}} {
+		for _, raw := range addrs {
+			entries = append(entries, deployment.Interface{Server: bam.Reference{ID: int64(i + 1)}, ManagementAddress: netip.MustParseAddr(raw)})
+		}
+	}
+	addresses := managementAddresses(entries, 3)
+	if addresses[1].String() != "192.0.2.10" || addresses[2].IsValid() || addresses[3].IsValid() {
+		t.Fatalf("unexpected addresses: %v", addresses)
 	}
 }

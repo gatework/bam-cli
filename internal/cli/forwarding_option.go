@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net/netip"
-	"strconv"
 	"strings"
 
 	"github.com/gatework/bam"
@@ -25,11 +24,7 @@ type forwardingOption struct {
 
 type dnsOptionDocument struct {
 	dns.Option
-	Links struct {
-		Up struct {
-			Href string `json:"href"`
-		} `json:"up"`
-	} `json:"_links"`
+	Links parentLinks `json:"_links"`
 }
 
 func (q *domainQuery) lookupForwardingOptions(ctx context.Context, zone dns.Zone, view int64) ([]forwardingOption, error) {
@@ -42,7 +37,7 @@ func (q *domainQuery) lookupForwardingOptions(ctx context.Context, zone dns.Zone
 		if scope.ID == 0 {
 			continue
 		}
-		rows, err := q.fetchForwardingOptions(ctx, scope)
+		rows, err := q.fetchForwardingOptions(ctx, scope, view)
 		if err != nil {
 			return nil, err
 		}
@@ -68,7 +63,7 @@ type optionRead struct {
 	err  error
 }
 
-func (q *domainQuery) fetchForwardingOptions(ctx context.Context, scope forwardingScope) ([]forwardingOption, error) {
+func (q *domainQuery) fetchForwardingOptions(ctx context.Context, scope forwardingScope, view int64) ([]forwardingOption, error) {
 	options, err := q.deploymentOptions(ctx, scope)
 	if err != nil {
 		return nil, fmt.Errorf("读取 DNS 转发选项失败：%w", err)
@@ -78,7 +73,11 @@ func (q *domainQuery) fetchForwardingOptions(ctx context.Context, scope forwardi
 		if option.Type != "DNSOption" || option.Name != "forwarding" {
 			continue
 		}
-		decoded, err := decodeForwardingOption(option, scope)
+		source, err := option.source(q.api, scope, view)
+		if err != nil {
+			return nil, err
+		}
+		decoded, err := decodeForwardingOption(option, source)
 		if err != nil {
 			return nil, err
 		}
@@ -87,8 +86,8 @@ func (q *domainQuery) fetchForwardingOptions(ctx context.Context, scope forwardi
 	return found, nil
 }
 
-func decodeForwardingOption(option dnsOptionDocument, scope forwardingScope) (forwardingOption, error) {
-	result := forwardingOption{Source: forwardingOptionSource(option.Links.Up.Href, scope)}
+func decodeForwardingOption(option dnsOptionDocument, source forwardingScope) (forwardingOption, error) {
+	result := forwardingOption{Source: source}
 	if option.ServerScope != nil {
 		result.ServerID = option.ServerScope.ID
 	}
@@ -113,17 +112,23 @@ func decodeForwardingOption(option dnsOptionDocument, scope forwardingScope) (fo
 	return result, nil
 }
 
-func forwardingOptionSource(href string, fallback forwardingScope) forwardingScope {
-	resource, ok := strings.CutPrefix(href, "/api/v2/")
-	kind, rawID, found := strings.Cut(resource, "/")
-	id, err := strconv.ParseInt(rawID, 10, 64)
-	if ok && found && err == nil && id > 0 {
-		switch kind {
-		case "zones", "views", "configurations":
-			return forwardingScope{Kind: kind, ID: id}
-		}
+func (option dnsOptionDocument) source(api *session, scope forwardingScope, view int64) (forwardingScope, error) {
+	configuration := api.settings.BAM.ConfigurationID
+	if option.Configuration.ID != 0 && option.Configuration.ID != configuration {
+		return forwardingScope{}, fmt.Errorf("DNS 选项 ID %d 属于其他 BAM 配置", option.ID)
 	}
-	return fallback
+	if option.Links.Up == nil {
+		return scope, nil
+	}
+	kind, id, err := api.parentResource(option.Links.Up)
+	if err != nil {
+		return forwardingScope{}, fmt.Errorf("DNS 选项 ID %d 的来源无法确认：%w", option.ID, err)
+	}
+	if kind == "zones" && scope.Kind == "zones" || kind == "views" && view == id && scope.Kind != "configurations" ||
+		kind == "configurations" && id == configuration {
+		return forwardingScope{Kind: kind, ID: id}, nil
+	}
+	return forwardingScope{}, fmt.Errorf("DNS 选项 ID %d 的来源与所选视图或配置不符", option.ID)
 }
 
 func (r domainLookup) appendForwardingOptions(report *strings.Builder) {
