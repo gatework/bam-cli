@@ -8,6 +8,7 @@ import (
 	"io"
 	"runtime/debug"
 	"strconv"
+	"sync"
 
 	"github.com/spf13/cobra"
 
@@ -35,7 +36,7 @@ type options struct {
 	poolOutput                                  *poolOutput
 	dnsViews                                    []int64
 	dnsRecord                                   *dnsRecordSummary
-	path                                        string
+	path, format                                string
 	example, deferDeployment                    bool
 	json, quiet, dryRun, deploy, noDeploy, wait bool
 	comment                                     string
@@ -51,7 +52,7 @@ func Run(ctx context.Context, args []string, out, stderr io.Writer) int {
 	var opts options
 	root := newRoot(&opts) //nolint:contextcheck // Cobra delivers the context to deferred handlers via ExecuteContext.
 	root.SetArgs(args)
-	stdout := ncli.CheckedWriter(out)
+	stdout := &checkedOutput{out: out}
 	root.SetOut(stdout)
 	root.SetErr(stderr)
 	configureChineseHelp(root)
@@ -76,6 +77,55 @@ func Run(ctx context.Context, args []string, out, stderr io.Writer) int {
 	return term.ExitOK
 }
 
+// Some Cobra help paths return success after a failed write. Retain the first
+// error so the process exit status still reflects incomplete output.
+type checkedOutput struct {
+	mu  sync.Mutex
+	out io.Writer
+	err error
+}
+
+func (w *checkedOutput) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.err != nil {
+		return 0, w.err
+	}
+	if w.out == nil {
+		w.err = io.ErrClosedPipe
+		return 0, w.err
+	}
+	n, err := w.out.Write(p)
+	if n != len(p) && err == nil {
+		err = io.ErrShortWrite
+	}
+	w.err = err
+	return n, err
+}
+
+func (w *checkedOutput) Err() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.err
+}
+
+func (o *options) selectOutput(cmd *cobra.Command) error {
+	if !cmd.Flags().Changed("format") {
+		return nil
+	}
+	if cmd.Flags().Changed("json") && o.json != (o.format == "json") {
+		return invalid("--format 与 --json 冲突")
+	}
+	switch o.format {
+	case "json":
+		return cmd.Flags().Set("json", "true")
+	case "text":
+		return nil
+	default:
+		return invalid(fmt.Sprintf("不支持的输出格式 %q", o.format))
+	}
+}
+
 func newRoot(opts *options) *cobra.Command {
 	version := "devel"
 	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "(devel)" {
@@ -86,8 +136,8 @@ func newRoot(opts *options) *cobra.Command {
 		Version: version, SilenceUsage: true, SilenceErrors: true,
 	}
 	root.PersistentPreRunE = func(cmd *cobra.Command, _ []string) error {
-		if err := ncli.ValidateFormat(cmd); err != nil {
-			return usageError{err}
+		if err := opts.selectOutput(cmd); err != nil {
+			return err
 		}
 		if err := cmd.ValidateRequiredFlags(); err != nil {
 			return usageError{err}
@@ -102,7 +152,7 @@ func newRoot(opts *options) *cobra.Command {
 	flags := root.PersistentFlags()
 	flags.StringVar(&opts.path, "config", "", "指定配置文件")
 	flags.BoolVar(&opts.json, "json", false, "输出单个 JSON 结果，供脚本解析")
-	ncli.FormatFlags(flags)
+	flags.StringVar(&opts.format, "format", "", "输出格式（text、json）")
 	flags.BoolVar(&opts.quiet, "quiet", false, "隐藏执行进度和交互提示")
 	root.AddCommand(configCommands(opts), dnsCommands(opts), ipamCommands(opts), dhcpCommands(opts), deployCommands(opts), flushCommand(opts), forwardCommand(opts), batchCommand(opts), ipLookupCommand(opts, "ip"))
 	root.AddCommand(ipAssignCommand(opts), poolCommand(opts), bddsCommand(opts))

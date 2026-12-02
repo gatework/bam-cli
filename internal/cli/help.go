@@ -5,8 +5,6 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-
-	ncli "github.com/gatework/netops/cli"
 )
 
 const chineseUsage = `用法
@@ -85,7 +83,13 @@ func localizeHelp(cmd *cobra.Command) {
 		cmd.Short = "查看指定命令的帮助"
 		cmd.Long = "通过命令路径查看用法和选项。"
 		cmd.Use = "help [命令]"
-		cmd.RunE = ncli.ShowHelp
+		cmd.RunE = func(cmd *cobra.Command, args []string) error {
+			target, remaining, err := cmd.Root().Find(args)
+			if err != nil || len(remaining) > 0 {
+				return invalid(fmt.Sprintf("未知帮助主题 %q", strings.Join(args, " ")))
+			}
+			return target.Help()
+		}
 	case "completion":
 		cmd.Args = argsCount(0)
 		cmd.RunE = func(cmd *cobra.Command, _ []string) error { return cmd.Help() }
