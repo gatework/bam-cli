@@ -119,28 +119,44 @@ func Load(ctx context.Context, path string) (Settings, string, error) {
 	return settings, path, nil
 }
 
-// sameFilePath checks the intended paths before creation and existing file aliases.
+// sameFilePath compares existing files by identity. Before creation, compare
+// their nearest existing directories by identity and the remaining components.
 func sameFilePath(first, second string) (bool, error) {
-	a, err := filepath.Abs(first)
+	left, leftTail, err := existingPrefix(first)
 	if err != nil {
 		return false, err
 	}
-	b, err := filepath.Abs(second)
-	if err != nil || a == b {
-		return a == b, err
-	}
-	left, err := os.Stat(a)
-	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
-	}
+	right, rightTail, err := existingPrefix(second)
 	if err != nil {
 		return false, err
 	}
-	right, err := os.Stat(b)
-	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
+	// A missing fingerprint filename must also be distinct on filesystems
+	// with case-insensitive lookup. Existing files both have the relative tail ".".
+	return os.SameFile(left, right) && strings.EqualFold(leftTail, rightTail), nil
+}
+
+func existingPrefix(path string) (os.FileInfo, string, error) {
+	full, err := filepath.Abs(path)
+	if err != nil {
+		return nil, "", err
 	}
-	return err == nil && os.SameFile(left, right), err
+	for prefix := full; ; prefix = filepath.Dir(prefix) {
+		info, err := os.Stat(prefix)
+		if err == nil {
+			tail, err := filepath.Rel(prefix, full)
+			return info, tail, err
+		}
+		if !errors.Is(err, os.ErrNotExist) || prefix == filepath.Dir(prefix) {
+			return nil, "", err
+		}
+		// A missing component can be created later. A dangling link already
+		// chooses a different destination and cannot be treated as missing.
+		if _, linkErr := os.Lstat(prefix); linkErr == nil {
+			return nil, "", fmt.Errorf("指纹路径中存在悬空符号链接 %q", prefix)
+		} else if !errors.Is(linkErr, os.ErrNotExist) {
+			return nil, "", linkErr
+		}
+	}
 }
 
 func decode(body []byte) (Settings, error) {

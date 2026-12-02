@@ -62,3 +62,38 @@ func TestProxyAndStrictHostKeyFiles(t *testing.T) {
 		}
 	}
 }
+
+func TestHostKeyPathsBeforeCreation(t *testing.T) {
+	dir := t.TempDir()
+	alias := filepath.Join(dir, "alias")
+	if err := os.Symlink(dir, alias); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "strict"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	dangling := filepath.Join(dir, "dangling")
+	if err := os.Symlink("uncreated", dangling); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, strict, proxy string
+		same, invalid       bool
+	}{
+		{"through directory alias", "alias/new", "new", true, false},
+		{"case variants before creation", "alias/NEW", "new", true, false},
+		{"uncreated ancestor through alias", "new/sub/keys", "alias/new/sub/keys", true, false},
+		{"separate new files", "new/strict", "alias/new/proxy", false, false},
+		{"existing strict, dangling proxy", "strict", "dangling", false, true},
+		{"uncreated strict, dangling proxy", "new", "dangling", false, true},
+		{"dangling strict", "dangling", "new", false, true},
+		{"dangling ancestor", "dangling/keys", "new", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			same, err := sameFilePath(filepath.Join(dir, tc.strict), filepath.Join(dir, tc.proxy))
+			if (err != nil) != tc.invalid || same != tc.same {
+				t.Fatalf("same=%t, err=%v", same, err)
+			}
+		})
+	}
+}
