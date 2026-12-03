@@ -2,6 +2,7 @@ package cli_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -106,6 +107,7 @@ func TestIPAMListsKeepResultsInTheRequestedScope(t *testing.T) {
 }
 
 func TestAddressLookupShowsAllocationSummary(t *testing.T) {
+	t.Setenv("GATEWORK_DATA_HOME", t.TempDir())
 	path, _ := mockBAM(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
 		case "GET /api/v2/networks":
@@ -122,6 +124,7 @@ func TestAddressLookupShowsAllocationSummary(t *testing.T) {
 		}
 	})
 	for _, args := range [][]string{{"ipam", "address", "get", "192.0.2.20"}, {"192.0.2.20"}, {"ip", "192.0.2.20"}} {
+		args = append(args, "--live")
 		var out, errs bytes.Buffer
 		code := cli.Run(t.Context(), append([]string{"--config", path}, args...), &out, &errs)
 		for _, want := range []string{"192.0.2.20 · DHCP 固定绑定", "office-client", "C0:C7:DB:D1:EA:E8", "192.0.2.0/24 · Office", "192.0.2.254", "租约到期", "UTC"} {
@@ -141,12 +144,17 @@ func TestAddressLookupShowsAllocationSummary(t *testing.T) {
 			}
 		}
 	}
-	code, out, errs := invoke(t, path, "ipam", "address", "get", "192.0.2.20")
-	if code != 0 || !strings.Contains(out, `"state":"DHCP_RESERVED"`) || !strings.Contains(out, `"network":`) {
+	code, out, errs := invokeNative(t, "/no-bam-credentials", "--json", "ipam", "address", "get", "192.0.2.20")
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, []byte(out)); err != nil {
+		t.Fatal(err)
+	}
+	out = compact.String()
+	if code != 0 || !strings.Contains(out, `"state":"DHCP_RESERVED"`) || !strings.Contains(out, `"network_cidr":"192.0.2.0/24"`) || !strings.Contains(out, `"source":"stored"`) {
 		t.Fatalf("JSON exit %d, stdout %s, stderr %s", code, out, errs)
 	}
 	var stdout, stderr bytes.Buffer
-	code = cli.Run(t.Context(), []string{"--config", path, "ipam", "address", "get", "192.0.2.21"}, &stdout, &stderr)
+	code = cli.Run(t.Context(), []string{"--config", path, "ipam", "address", "get", "192.0.2.21", "--live"}, &stdout, &stderr)
 	if code != 0 || !strings.Contains(stdout.String(), "192.0.2.21 · 未找到分配记录") || !strings.Contains(stdout.String(), "192.0.2.0/24") {
 		t.Fatalf("unallocated exit %d, stdout %s, stderr %s", code, &stdout, &stderr)
 	}

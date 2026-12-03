@@ -113,14 +113,8 @@ func ipLookupCommand(o *options, name string) *cobra.Command {
 	if name == "ip" {
 		use = "ip <IPv4或MAC>"
 	}
-	cmd := command(use, "按 IP 或 MAC 查询地址分配", 1, o.operation(func(cmd *cobra.Command, args []string, api *session) error {
-		if name == "ip" {
-			if _, err := ipv4(args[0]); err != nil {
-				return o.getMACAddresses(cmd, api, args[0])
-			}
-		}
-		return o.getIPAddress(cmd, args, api)
-	}))
+	cmd := command(use, "按 IP 或 MAC 查询地址分配", 1, o.registeredAddress)
+	cmd.Flags().Bool("live", false, "从 BAM 读取登记并保存到环境库")
 	cmd.PreRunE = func(_ *cobra.Command, args []string) error {
 		if _, err := ipv4(args[0]); err != nil {
 			if name != "ip" {

@@ -1,4 +1,6 @@
 declared:
+  - ./operator
+  - ./registration
   - ./cmd/bam
   - ./internal/cli
   - ./internal/workflow
@@ -11,7 +13,7 @@ rules:
     only_local: [./internal/cli, ./internal/cache]
   - name: CLI consumes the cache workflow and settings
     packages: [./internal/cli]
-    only_local: [./internal/cache, ./internal/config, ./internal/workflow]
+    only_local: [./internal/cache, ./internal/config, ./internal/workflow, ./registration]
     deny: [github.com/gatework/net-connector/...]
   - name: cache consumes settings and transport
     packages: [./internal/cache]

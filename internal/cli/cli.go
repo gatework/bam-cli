@@ -41,6 +41,8 @@ type options struct {
 	json, quiet, dryRun, deploy, noDeploy, wait bool
 	comment                                     string
 	capture                                     func(any)
+	observe                                     func(any)
+	public                                      bool
 	batchPassword                               *secret.Secret
 	detail, clientMatches, recordLookupJSON     bool
 }
@@ -49,11 +51,20 @@ type commandFunc func(*cobra.Command, []string) error
 
 // Run executes one command and returns its process status.
 func Run(ctx context.Context, args []string, out, stderr io.Writer) int {
-	var opts options
+	return runWithInput(ctx, args, out, stderr, nil, false)
+}
+
+func runWithInput(ctx context.Context, args []string, out, stderr io.Writer, in io.Reader, public bool) (exitCode int) {
+	opts := options{public: public}
 	root := newRoot(&opts) //nolint:contextcheck // Cobra delivers the context to deferred handlers via ExecuteContext.
 	root.SetArgs(args)
+	if in != nil {
+		root.SetIn(in)
+	}
 	stdout := &checkedOutput{out: out}
-	root.SetOut(stdout)
+	output := term.NewCommandOutput(stdout)
+	defer output.Finish(&exitCode)
+	root.SetOut(output)
 	root.SetErr(stderr)
 	configureChineseHelp(root)
 	err := root.ExecuteContext(ctx)
@@ -150,6 +161,8 @@ func newRoot(opts *options) *cobra.Command {
 	}
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usageError{err} })
 	flags := root.PersistentFlags()
+	flags.Bool("live", false, "从 BAM 读取当前资料并保存到环境库")
+	flags.String("environment", "", "设备数据所属环境")
 	flags.StringVar(&opts.path, "config", "", "指定配置文件")
 	flags.BoolVar(&opts.json, "json", false, "输出单个 JSON 结果，供脚本解析")
 	flags.StringVar(&opts.format, "format", "", "输出格式（text、json）")
@@ -188,6 +201,7 @@ func newRoot(opts *options) *cobra.Command {
 		helpExample{"bam deploy status 42", "查询部署结果"},
 	)
 	configureGroups(root)
+	bindSavedQueries(root, opts)
 	return root
 }
 
@@ -209,6 +223,9 @@ func command(use, short string, argc int, run commandFunc) *cobra.Command {
 }
 
 func emit(cmd *cobra.Command, opts *options, item any) error {
+	if opts.observe != nil {
+		opts.observe(item)
+	}
 	if opts.poolOutput != nil {
 		opts.poolOutput.clear()
 	}

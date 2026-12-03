@@ -86,7 +86,7 @@ func Load(ctx context.Context, path string) (Settings, string, error) {
 		path = os.Getenv("BAM_CONFIG")
 	}
 	if path == "" {
-		path = (bootstrap.Env{App: "bam", Home: home}).ConfigPath()
+		path = (bootstrap.Env{App: "bam", Home: home, Environ: bootstrap.Environ(os.Environ())}).ConfigPath()
 	}
 	path = bootstrap.ResolvePath(path, ".", home)
 	var settings Settings

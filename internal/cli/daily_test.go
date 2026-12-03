@@ -272,6 +272,7 @@ func TestDailyPoolUpdatesNetworkOption(t *testing.T) {
 }
 
 func TestDailyMACReturnsActiveAndHistoricalAddresses(t *testing.T) {
+	t.Setenv("GATEWORK_DATA_HOME", t.TempDir())
 	path, _ := mockBAM(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
 		case "GET /api/v2/configurations/1/macAddresses":
@@ -286,7 +287,7 @@ func TestDailyMACReturnsActiveAndHistoricalAddresses(t *testing.T) {
 			w.WriteHeader(http.StatusNotFound)
 		}
 	})
-	code, out, errs := invoke(t, path, "ip", "0200.0000.0020")
+	code, out, errs := invoke(t, path, "ip", "0200.0000.0020", "--live")
 	if code != 0 || !strings.Contains(out, "DHCP_RESERVED") || !strings.Contains(out, "DHCP_FREE") {
 		t.Fatalf("lookup: exit %d, result %s, errors %s", code, out, errs)
 	}

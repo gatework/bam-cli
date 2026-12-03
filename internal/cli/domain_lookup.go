@@ -84,6 +84,13 @@ func (o *options) lookupDomains(cmd *cobra.Command, api *session, views []int64,
 		}
 	}
 	failure := errors.Join(append(failures, ctx.Err())...)
+	if !o.json && o.observe != nil {
+		if o.recordLookupJSON {
+			o.observe(results[0].recordRows)
+		} else {
+			o.observe(results)
+		}
+	}
 	if o.json {
 		if o.recordLookupJSON {
 			row := results[0]

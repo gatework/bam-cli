@@ -47,12 +47,19 @@ func invoke(t *testing.T, path string, args ...string) (int, string, string) {
 		return code, output, stderr
 	}
 	var document struct {
-		Schema    string
-		Generated time.Time
-		Result    json.RawMessage
+		Schema      string
+		Generated   time.Time
+		Result      json.RawMessage
+		Status      string
+		Evidence    json.RawMessage
+		Issues      []json.RawMessage
+		NextActions []json.RawMessage `json:"next_actions"`
 	}
 	if err := json.Unmarshal([]byte(output), &document); err != nil || !strings.HasPrefix(document.Schema, "bam.") || !strings.HasSuffix(document.Schema, ".v1") || document.Generated.IsZero() || document.Result == nil {
 		t.Fatalf("invalid BAM result document %s: %v", output, err)
+	}
+	if document.Status == "" || document.Status == "unreported" || document.Evidence == nil || document.Issues == nil || document.NextActions == nil {
+		t.Fatalf("incomplete operation outcome: %s", output)
 	}
 	var result bytes.Buffer
 	if err := json.Compact(&result, document.Result); err != nil {
@@ -62,6 +69,14 @@ func invoke(t *testing.T, path string, args ...string) (int, string, string) {
 }
 
 func invokeHuman(t *testing.T, path string, args ...string) (int, string, string) {
+	t.Helper()
+	if len(args) > 0 && args[0] != "config" {
+		args = append([]string{"--live"}, args...)
+	}
+	return invokeNative(t, path, args...)
+}
+
+func invokeNative(t *testing.T, path string, args ...string) (int, string, string) {
 	t.Helper()
 	var stdout, stderr bytes.Buffer
 	args = append([]string{"--config", path, "--quiet"}, args...)
@@ -360,7 +375,7 @@ func TestRecordListFindsExactOwnerInDefaultView(t *testing.T) {
 		t.Fatalf("lookup exit %d, result %s, errors %s", code, out, errs)
 	}
 	var stdout, stderr bytes.Buffer
-	args := []string{"--config", path, "dns", "record", "list", "app.example.test"}
+	args := []string{"--config", path, "--live", "dns", "record", "list", "app.example.test"}
 	code = cli.Run(t.Context(), args, &stdout, &stderr)
 	out = stdout.String()
 	if code != 0 || !strings.Contains(out, "本地记录") || !strings.Contains(out, "192.0.2.10") || strings.Contains(out, "other.example.test") {
@@ -486,13 +501,13 @@ func TestRecordListExplainsForwardedName(t *testing.T) {
 		t.Fatal(err)
 	}
 	var stdout, stderr bytes.Buffer
-	code := cli.Run(t.Context(), []string{"--config", path, "dns", "record", "list", "oa.example.test"}, &stdout, &stderr)
+	code := cli.Run(t.Context(), []string{"--config", path, "--live", "dns", "record", "list", "oa.example.test"}, &stdout, &stderr)
 	if code != 0 || !strings.Contains(stdout.String(), "国际转发") || !strings.Contains(stdout.String(), "8.8.8.8") || strings.Contains(stdout.String(), "192.0.2.200") {
 		t.Fatalf("exit %d, result %q, errors %q", code, stdout.String(), stderr.String())
 	}
 	stdout.Reset()
 	stderr.Reset()
-	code = cli.Run(t.Context(), []string{"--config", path, "dns", "forward", "get", "oa.example.test"}, &stdout, &stderr)
+	code = cli.Run(t.Context(), []string{"--config", path, "--live", "dns", "forward", "get", "oa.example.test"}, &stdout, &stderr)
 	expected := "oa.example.test · 国际转发\n  转发服务器  8.8.8.8\n"
 	if code != 0 || stdout.String() != expected {
 		t.Fatalf("forward get exit %d, result %q, errors %q", code, stdout.String(), stderr.String())
@@ -504,21 +519,21 @@ func TestRecordListExplainsForwardedName(t *testing.T) {
 
 	stdout.Reset()
 	stderr.Reset()
-	code = cli.Run(t.Context(), []string{"--config", path, "oa.example.test", "--view", "10"}, &stdout, &stderr)
+	code = cli.Run(t.Context(), []string{"--config", path, "--live", "oa.example.test", "--view", "10"}, &stdout, &stderr)
 	if code != 0 || !strings.Contains(stdout.String(), "国际转发") || !strings.Contains(stdout.String(), "8.8.8.8") {
 		t.Fatalf("lookup shortcut exit %d, result %q, errors %q", code, stdout.String(), stderr.String())
 	}
 
 	stdout.Reset()
 	stderr.Reset()
-	code = cli.Run(t.Context(), []string{"--config", path, "app.example.test", "oa.example.test"}, &stdout, &stderr)
+	code = cli.Run(t.Context(), []string{"--config", path, "--live", "app.example.test", "oa.example.test"}, &stdout, &stderr)
 	want := "app.example.test · 本地记录\n  视图  Office（ID 10）\n  A  192.0.2.10\n\n" + strings.Replace(expected, "\n", "\n  视图  Office（ID 10）\n", 1)
 	if code != 0 || stdout.String() != want {
 		t.Fatalf("batch lookup exit %d, stdout %q, stderr %q", code, &stdout, &stderr)
 	}
 	stdout.Reset()
 	stderr.Reset()
-	code = cli.Run(t.Context(), []string{"--config", path, "app.example.test", "--detail"}, &stdout, &stderr)
+	code = cli.Run(t.Context(), []string{"--config", path, "--live", "app.example.test", "--detail"}, &stdout, &stderr)
 	if code != 0 || !strings.Contains(stdout.String(), "记录 ID 104 · TTL 3600 秒") || !strings.Contains(stdout.String(), "视图  Office（ID 10）") {
 		t.Fatalf("detail exit %d, stdout %q, stderr %q", code, &stdout, &stderr)
 	}
@@ -563,7 +578,7 @@ func TestForwardLookupDistinguishesLocalZoneFromIncompleteLookup(t *testing.T) {
 				}
 			})
 			var stdout, stderr bytes.Buffer
-			code := cli.Run(t.Context(), []string{"--config", path, "dns", "forward", "get", "app.example.test", "--view", "10"}, &stdout, &stderr)
+			code := cli.Run(t.Context(), []string{"--config", path, "--live", "dns", "forward", "get", "app.example.test", "--view", "10"}, &stdout, &stderr)
 			if code != test.exit || stdout.String() != "app.example.test · 视图 10 · "+test.label+"\n" {
 				t.Fatalf("exit %d, result %q, errors %q", code, stdout.String(), stderr.String())
 			}
@@ -657,7 +672,7 @@ func TestGroupedLookupRunsViewsConcurrentlyAndShowsNames(t *testing.T) {
 		}
 	})
 	var out, stderr bytes.Buffer
-	if code := cli.Run(t.Context(), []string{"--config", path, "app.example.test", "--view-group", "site"}, &out, &stderr); code != 0 ||
+	if code := cli.Run(t.Context(), []string{"--config", path, "--live", "app.example.test", "--view-group", "site"}, &out, &stderr); code != 0 ||
 		!strings.Contains(out.String(), "视图  Office-10（ID 10）、Office-11（ID 11）、Office-12（ID 12）、Office-13（ID 13）、Office-14（ID 14）") {
 		t.Fatalf("exit=%d, stdout=%s, stderr=%s", code, &out, &stderr)
 	}
@@ -689,7 +704,7 @@ func TestLookupReportsInheritedForwardingOption(t *testing.T) {
 		}
 	})
 	var stdout, stderr bytes.Buffer
-	code := cli.Run(t.Context(), []string{"--config", path, "app.example.test"}, &stdout, &stderr)
+	code := cli.Run(t.Context(), []string{"--config", path, "--live", "app.example.test"}, &stdout, &stderr)
 	for _, want := range []string{"无直接记录 · 继承转发选项", "视图 Office（ID 10）", "127.0.0.1", "未启用部署", "Office（ID 10）［客户端匹配］"} {
 		if code != 0 || !strings.Contains(stdout.String(), want) {
 			t.Fatalf("missing %q, exit %d, stdout %s, stderr %s", want, code, &stdout, &stderr)
@@ -705,7 +720,7 @@ func TestLookupReportsInheritedForwardingOption(t *testing.T) {
 	} {
 		stdout.Reset()
 		stderr.Reset()
-		code := cli.Run(t.Context(), append([]string{"--config", path}, args...), &stdout, &stderr)
+		code := cli.Run(t.Context(), append([]string{"--config", path, "--live"}, args...), &stdout, &stderr)
 		if code != 0 || !strings.Contains(stdout.String(), "1. !192.0.2.1\n    2. 192.0.2.0/24\n    3. OfficeClients") {
 			t.Fatalf("exit %d, stdout %s, stderr %s", code, &stdout, &stderr)
 		}
@@ -746,7 +761,7 @@ func TestLookupKeepsInterruptedReceiptAcrossFormats(t *testing.T) {
 				<-r.Context().Done()
 			})
 			var out, errs bytes.Buffer
-			code := cli.Run(ctx, []string{"--config", path, "--quiet", "--format", format, "dns", "lookup", "app.example.test"}, &out, &errs)
+			code := cli.Run(ctx, []string{"--config", path, "--live", "--quiet", "--format", format, "dns", "lookup", "app.example.test"}, &out, &errs)
 			if code != 130 || !strings.Contains(out.String(), "app.example.test") || !strings.Contains(out.String(), "操作已取消") {
 				t.Fatalf("exit %d, stdout %q, stderr %q", code, &out, &errs)
 			}
@@ -850,5 +865,37 @@ func TestLookupChecksRecordScopeAndKeepsHostAddressPages(t *testing.T) {
 	code, out, diag := invoke(t, path, "b.example.test", "--view=10")
 	if code != 1 || !strings.Contains(out, `"address":"192.0.2.24"`) || !strings.Contains(diag, "403") {
 		t.Fatalf("single-domain record array: exit %d, rows %s, stderr %s", code, out, diag)
+	}
+}
+
+func TestSavedNetworkListDoesNotContactBAM(t *testing.T) {
+	var requests atomic.Int32
+	path, _ := mockBAM(t, func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if r.URL.Path != "/api/v2/networks" {
+			t.Errorf("unexpected request %s", r.URL.Path)
+		}
+		send(t, w, resourcePage(dhcpNetwork))
+	})
+	var out, diag bytes.Buffer
+	run := func(env string, live bool) int {
+		t.Helper()
+		out.Reset()
+		diag.Reset()
+		args := []string{"--config", path, "--json", "--environment", env, "ipam", "network", "list"}
+		if live {
+			args = append(args, "--live")
+		}
+		return cli.Run(t.Context(), args, &out, &diag)
+	}
+	if code := run("lab-a", true); code != 0 {
+		t.Fatalf("collect: %d %s", code, &diag)
+	}
+	after := requests.Load()
+	if code := run("lab-a", false); code != 0 || requests.Load() != after || !strings.Contains(out.String(), `"source": "stored"`) {
+		t.Fatalf("replay: %d %s%s", code, &diag, &out)
+	}
+	if code := run("lab-b", false); code == 0 || requests.Load() != after || !strings.Contains(out.String(), "not_collected") {
+		t.Fatalf("other environment: %d %s%s", code, &diag, &out)
 	}
 }

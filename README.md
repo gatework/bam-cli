@@ -7,7 +7,7 @@
 也可以用 Go 安装指定版本。
 
 ```sh
-go install github.com/gatework/bam-cli/cmd/bam@v0.1.0
+go install github.com/gatework/bam-cli/cmd/bam@v0.2.0
 bam --version
 ```
 
@@ -20,7 +20,7 @@ bin/bam --example
 bin/bam --config bam.example.yml config check
 ```
 
-将配置示例复制到 `~/.gatework/bam.yml`，按实际环境填写服务器、视图和资源 ID。显式 `--config` 优先于 `BAM_CONFIG` 和默认路径。CA 证书、SSH 密钥和 `known_hosts` 的相对路径从配置文件所在目录解析。
+将配置示例复制到 `~/.gatework/bam.yml`，按实际环境填写服务器、视图和资源 ID。显式 `--config` 优先于 `BAM_CONFIG` 和默认路径。`GATEWORK_CONFIG_HOME` 可替换默认配置目录。CA 证书、SSH 密钥和 `known_hosts` 的相对路径从配置文件所在目录解析。
 
 - **BAM REST API。** 设置 `BAM_PASSWORD`、`BAM_API_TOKEN`（REST v2 API 令牌）或 `BAM_BEARER_TOKEN` 中的一项。三项都为空时，读取私有配置中的 `bam.password`。密码和 API 令牌认证都需要 `bam.username`。BAM 使用内部 CA 时，用 `bam.ca_file` 指定 CA 证书，并确保访问地址与服务端证书匹配。 原 Ruby 使用内网 HTTP 时，可显式设置 `bam.url: http://<BAM地址>`。HTTP 会以明文发送认证请求。
 - **BDDS SSH。** 可用 `ssh.identity_file` 指定密钥，密钥口令通过 `BAM_SSH_PASSPHRASE` 传入。也可用 `BAM_SSH_PASSWORD` 或 `ssh.password`，环境变量优先。交互终端在缺少凭据时提示一次并隐藏输入。非交互、`--json` 和 `--quiet` 调用需要预先配置凭据。普通目标的主机密钥须先核验并加入 `known_hosts`。受控代理端点可列入 `ssh.proxy_hosts`，连接时自动登记或更新指纹，写入配置目录下的 `bam-proxy.known_hosts`。该文件须与常规 `known_hosts` 分开。配置检查会识别目录别名、已有硬链接和悬空符号链接。尚未创建的文件若位于同一目录，名称须能在忽略大小写时区分。此模式信任代理路径提供的主机密钥，dry-run 也会建立 SSH 连接并更新该专用文件。
@@ -29,7 +29,8 @@ bin/bam --config bam.example.yml config check
 ## 常用操作
 
 ```sh
-bam ip 192.0.2.20 --detail
+bam ip 192.0.2.20 --live --detail
+bam ip 192.0.2.20
 bam ip 02:00:00:00:00:20
 bam ip-assign 192.0.2.20
 bam ip-assign 192.0.2.21 02:00:00:00:00:21
@@ -46,6 +47,12 @@ bam dhcp-pool add 192.0.2.0/24 --server bdds-a --gateway 192.0.2.253 --dns 192.0
 bam dhcp-pool update 192.0.2.0/24 --gateway 192.0.2.254 --dns 10.250.101.243,192.0.2.53 --dry-run --detail
 bam deploy dhcp --network 192.0.2.0/24 --dry-run
 ```
+
+`bam ip 地址或MAC` 从所选环境的 `<环境名>.sqlite` 查询最近一次登记。第一次查询或需要核实时，加 `--live` 读取 BAM 并保存登记。用 `--environment NAME` 选择环境。JSON 会返回观测时间、BAM 服务和配置 ID；空地址列表表示 BAM 已确认无分配记录。
+
+DNS、DHCP、网络、BDDS 和部署状态查询也默认读取环境库。首次查询或刷新时使用相同命令的 `--live`，例如 `bam dns lookup app.example.test --live`。本地复查根据 BAM 服务、配置 ID、DNS 视图和查询条件匹配最近的完整结果。普通查询只需本地配置即可确定范围。公开快照保留名称、地址、TTL、状态和资源关系，TXT 内容和未知资源字段不导出。部署提交、等待状态变化和配置修改仍由相应的管理命令执行。
+
+
 
 - **查询与固化。** 按 IPv4 查询时可用 `--detail` 查看网段利用率和租约。按 MAC 查询列出关联 IP 和各自分配状态。`ip-assign` 默认固化 BAM 当前记录的 MAC。显式传入 MAC 可绑定空闲 IP 或固化同 MAC 的租约。固化前会再次核对 IP、MAC 和分配状态，租约已变化时会停止该项写入。已有固定绑定时显示当前终端信息，加 `--detail` 查看网段利用率及租约详情。
 - **DNS 查询与转发。** 直接传域名查看本地记录和转发服务器。结果显示 BAM 视图名称和 ID。批量查询按实际所属区域读取记录。部分请求或后续分页失败时，命令以非零状态退出，保留已读记录，并标明哪些域名未查全。有直接记录或同名区域转发配置时，默认聚焦这些视图。用 `--detail` 查看所有选定视图、继承配置、区域 ID、记录 ID 和 TTL。域名没有直接记录或转发角色时，结果会列出 BAM 返回的区域、视图或配置级转发选项及其来源。转发默认国内，国际加 `--profile global`。带客户端匹配规则的视图会显示标记。加 `--client-matches` 可按配置顺序展开完整规则，JSON 结果也保留这些规则。

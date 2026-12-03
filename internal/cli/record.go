@@ -113,7 +113,7 @@ func configureLookup(root *cobra.Command, o *options) {
 				if cmd.Flags().Changed("view") || cmd.Flags().Changed("view-group") || o.clientMatches {
 					return invalid("--view、--view-group 和 --client-matches 仅用于 DNS 域名查询")
 				}
-				return o.operation(o.getIPAddress)(cmd, args)
+				return o.registeredAddress(cmd, args)
 			}
 		}
 		if err := validateLookupNames(args); err != nil {

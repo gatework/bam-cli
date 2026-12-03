@@ -107,6 +107,9 @@ func (p preset) get(cmd *cobra.Command, o *options, api *session, raw string) er
 		}
 		report = append(report, row)
 	}
+	if !o.json && o.observe != nil {
+		o.observe(report)
+	}
 	if o.json {
 		return errors.Join(emit(cmd, o, report), failure)
 	}

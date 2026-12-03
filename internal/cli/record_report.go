@@ -29,6 +29,9 @@ func matchRecords(items []dns.Record, owner string) []recordRow {
 
 func (o *options) listRecords(cmd *cobra.Command, api *session, zone dns.Zone, items []dns.Record, owner string) error {
 	rows := matchRecords(items, owner)
+	if !o.json && o.observe != nil {
+		o.observe(rows)
+	}
 	if owner != "" {
 		result, err := api.readDomain(cmd.Context(), zone, owner, rows)
 		if o.json {
