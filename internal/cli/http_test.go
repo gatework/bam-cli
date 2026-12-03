@@ -3,6 +3,8 @@ package cli_test
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
@@ -61,6 +63,10 @@ func invoke(t *testing.T, path string, args ...string) (int, string, string) {
 	if document.Status == "" || document.Status == "unreported" || document.Evidence == nil || document.Issues == nil || document.NextActions == nil {
 		t.Fatalf("incomplete operation outcome: %s", output)
 	}
+	// A typed early failure has no domain payload.
+	if code != 0 && string(document.Result) == "null" {
+		return code, "", stderr
+	}
 	var result bytes.Buffer
 	if err := json.Compact(&result, document.Result); err != nil {
 		t.Fatal(err)
@@ -103,7 +109,7 @@ func TestGroupedLookupDistinguishesMissingViewFromMissingDomain(t *testing.T) {
 		}
 	})
 	code, out, errs := invoke(t, path, "app.example.test", "--view-group", "site")
-	if code == 0 || !strings.Contains(errs, "查询未全部完成") {
+	if code == 0 || !strings.Contains(errs, "operation_failed") {
 		t.Fatalf("lookup: exit %d, result %s, errors %s", code, out, errs)
 	}
 	var rows []struct {
@@ -237,7 +243,7 @@ func TestReservationFixAndProtectedNetwork(t *testing.T) {
 		!strings.Contains(out, `"state":"partial"`) || !strings.Contains(out, "Role is not defined") {
 		t.Fatalf("fix: exit %d, result %s, errors %s", code, out, errs)
 	}
-	code, _, errs = invoke(t, path, "ipam", "network", "delete", "192.0.2.0/24", "--no-deploy")
+	code, _, errs = invokeHuman(t, path, "ipam", "network", "delete", "192.0.2.0/24", "--no-deploy")
 	if code != 1 || writes.Load() != 1 || !strings.Contains(errs, "受保护") {
 		t.Fatalf("delete: exit %d, writes %d, errors %s", code, writes.Load(), errs)
 	}
@@ -408,7 +414,7 @@ func TestForwardProfileUsesDifferentResolverAndTarget(t *testing.T) {
 		if err := os.WriteFile(path, []byte(body), 0600); err != nil {
 			t.Fatal(err)
 		}
-		code, _, errs := invoke(t, path, "config", "check", "--live")
+		code, _, errs := invokeHuman(t, path, "config", "check", "--live")
 		if target != 101 {
 			if code != 0 {
 				t.Fatalf("distinct interfaces: exit %d %s", code, errs)
@@ -419,7 +425,7 @@ func TestForwardProfileUsesDifferentResolverAndTarget(t *testing.T) {
 		if code != 2 || !strings.Contains(errs, conflict) {
 			t.Fatalf("config check: exit %d %s", code, errs)
 		}
-		code, _, errs = invoke(t, path, "forward", "fixture.example.test", "--dry-run")
+		code, _, errs = invokeHuman(t, path, "forward", "fixture.example.test", "--dry-run")
 		if code != 2 || !strings.Contains(errs, conflict) {
 			t.Fatalf("forward: exit %d %s", code, errs)
 		}
@@ -427,7 +433,8 @@ func TestForwardProfileUsesDifferentResolverAndTarget(t *testing.T) {
 }
 
 func TestBAMPasswordFromPrivateConfiguration(t *testing.T) {
-	const password = "fixture-bam-password"
+	password := rand.Text()
+	sessionCredential := base64.StdEncoding.EncodeToString([]byte("operator:" + rand.Text()))
 	var logins atomic.Int64
 	path, endpoint := mockBAM(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
@@ -437,9 +444,9 @@ func TestBAMPasswordFromPrivateConfiguration(t *testing.T) {
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Username != "operator" || body.Password != password {
 				t.Error("incorrect login request")
 			}
-			send(t, w, `{"id":1,"type":"UserSession","basicAuthenticationCredentials":"b3BlcmF0b3I6Zml4dHVyZQ=="}`)
+			send(t, w, fmt.Sprintf(`{"id":1,"type":"UserSession","basicAuthenticationCredentials":%q}`, sessionCredential))
 		case "GET /api/v2/configurations/1":
-			if r.Header.Get("Authorization") != "Basic b3BlcmF0b3I6Zml4dHVyZQ==" {
+			if r.Header.Get("Authorization") != "Basic "+sessionCredential {
 				t.Error("BAM session token is missing")
 			}
 			send(t, w, `{"id":1,"type":"Configuration"}`)
@@ -815,7 +822,7 @@ func TestLookupIsolatesRecordBatchFailures(t *testing.T) {
 	}
 	paged.Store(true)
 	code, out, diag := invoke(t, path, "n8.example.test", "--view", "10")
-	if code != 1 || !strings.Contains(out, `"id":88`) || !strings.Contains(diag, "403") {
+	if code != 1 || !strings.Contains(out, `"id":88`) || !strings.Contains(diag, "operation_failed") {
 		t.Fatalf("partial page: exit=%d result=%s stderr=%s", code, out, diag)
 	}
 
@@ -863,7 +870,7 @@ func TestLookupChecksRecordScopeAndKeepsHostAddressPages(t *testing.T) {
 		t.Fatalf("exit %d, rows %s, decode error %v", code, out, err)
 	}
 	code, out, diag := invoke(t, path, "b.example.test", "--view=10")
-	if code != 1 || !strings.Contains(out, `"address":"192.0.2.24"`) || !strings.Contains(diag, "403") {
+	if code != 1 || !strings.Contains(out, `"address":"192.0.2.24"`) || !strings.Contains(diag, "operation_failed") {
 		t.Fatalf("single-domain record array: exit %d, rows %s, stderr %s", code, out, diag)
 	}
 }

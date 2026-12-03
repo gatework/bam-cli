@@ -2,55 +2,32 @@
 package operator
 
 import (
-	"slices"
-
 	domain "github.com/gatework/bam-cli/internal/cli"
 	op "github.com/gatework/netops/operator"
 )
 
 // Operations returns the executable tasks and human-operated routes.
 func Operations() []op.Operation {
-	routes := []op.Route{
-		{Path: "ipam.address.get", Effect: "read", Operands: "target"},
-		{Path: "ipam.address.list", Effect: "collect", Flags: "mac", Required: "mac"},
-		{Path: "ipam.network.get", Effect: "collect", Operands: "network"},
-		{Path: "ipam.network.list", Effect: "collect"},
-		{Path: "dhcp.range.get", Effect: "collect", Operands: "id", Flags: "network"},
-		{Path: "dhcp.range.list", Effect: "collect", Flags: "network", Required: "network"},
-		{Path: "dhcp.reservation.get", Effect: "collect", Operands: "ip"},
-		{Path: "dhcp.reservation.list", Effect: "collect", Flags: "network", Required: "network"},
-		{Path: "dns.blacklist.get", Effect: "collect", Operands: "domain", Flags: "policy-id"},
-		{Path: "dns.blacklist.list", Effect: "collect", Flags: "policy-id"},
-		{Path: "dns.forward.get", Effect: "collect", Operands: "domain", Flags: "view view-group"},
-		{Path: "dns.override.get", Effect: "collect", Operands: "domain", Flags: "view view-group"},
-		{Path: "dns.zone.get", Effect: "collect", Operands: "domain", Flags: "view"},
-		{Path: "dns.zone.list", Effect: "collect", Flags: "view"},
-		{Path: "dns.record.get", Effect: "collect", Operands: "id", Flags: "view zone"},
-		{Path: "dns.record.list", Effect: "collect", Flags: "view zone"},
-		{Path: "deploy.status", Effect: "collect", Operands: "task"},
-		{Path: "dhcp-pool.show", Effect: "collect", Operands: "network", Flags: "detail"},
-		{Path: "dhcp-pool", Effect: "collect", Operands: "network", Flags: "detail"},
-		{Path: "config.show", Effect: "read"},
-		{Path: "config.check", Effect: "read"},
-		{Path: "ip", Effect: "collect", Action: "refresh", Operands: "target", Flags: "detail", Fixed: []string{"--live"}},
-		{Path: "ip", Effect: "read", Operands: "target", Flags: "detail"},
-		{Path: "dns.lookup", Effect: "collect", Operands: "target", Flags: "detail"},
-		{Path: "bdds", Effect: "collect"},
-		{Path: "", Effect: "collect", Action: "lookup", Operands: "target", Flags: "detail"},
-	}
-	var linked []op.Route
-	for _, route := range routes {
-		if route.Effect == "collect" && route.Path != "ip" {
-			read := route
-			read.Effect = "read"
-			linked = append(linked, read)
-			if route.Action != "" {
-				route.Action += "."
-			}
-			route.Action += "refresh"
-			route.Fixed = append(slices.Clone(route.Fixed), "--live")
+	linked := domain.QueryRoutes()
+	linked = append(linked,
+		op.Route{Path: "change", Action: "plan", Effect: "collect+plan", Flags: "object object-id scope view value", Required: "object object-id scope value"},
+		op.Route{Path: "change", Action: "show", Effect: "read"},
+		op.Route{Path: "change", Action: "verify", Effect: "verify"},
+		op.Route{Path: "change", Action: "apply", Effect: "operator_cli"},
+	)
+	root := domain.OperatorCommands()
+	items := op.Catalog(root, domain.RunOperation, linked)
+	for i, item := range items {
+		if item.ID == "bam.change.apply" {
+			item = item.WithManagedRunner(domain.RunOperation)
+			props, _ := item.InputSchema["properties"].(map[string]any)
+			props["reference"] = map[string]any{"type": "string", "pattern": "^[a-f0-9]{64}$", "x-gatework-cli-placeholder": "PLAN_ID"}
+			item.Route = []string{"bam", "change", "--apply", "PLAN_ID", "--confirm", "PLAN_ID", "--no-deploy"}
+			item.Usage = "bam change --apply PLAN_ID --confirm PLAN_ID --no-deploy"
+			items[i] = item
+		} else if item.Effect == "operator_cli" {
+			items[i] = humanInputs(item, root)
 		}
-		linked = append(linked, route)
 	}
-	return op.Catalog(domain.OperatorCommands(), domain.RunOperation, linked)
+	return managedAccess(items)
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/gatework/bam"
 	"github.com/gatework/bam-cli/internal/config"
 	"github.com/gatework/bam/configuration"
+	"github.com/gatework/netops/bootstrap"
 	"github.com/gatework/netops/secret"
 )
 
@@ -56,7 +57,10 @@ func (c *commandSession) run(ctx context.Context, run func(*session) error) erro
 		}
 	}
 	if c.api == nil {
-		client, password, err := openClient(c.settings.BAM)
+		if env, pinned := bootstrap.PinnedCredentials(ctx); pinned && env["BAM_USERNAME"] != "" {
+			c.settings.BAM.Username = env["BAM_USERNAME"]
+		}
+		client, password, err := openClient(ctx, c.settings.BAM)
 		if err != nil {
 			return err
 		}
@@ -99,14 +103,15 @@ func (c *commandSession) close(ctx context.Context) error {
 	return nil
 }
 
-func openClient(settings config.BAM) (*bam.Client, secret.Secret, error) {
+func openClient(ctx context.Context, settings config.BAM) (*bam.Client, secret.Secret, error) {
 	if settings.URL == "" || settings.ConfigurationID <= 0 {
 		return nil, secret.Secret{}, invalid("请设置 bam.url 和 bam.configuration_id")
 	}
-	options, password, err := authentication(settings)
+	options, password, err := authentication(ctx, settings)
 	if err != nil {
 		return nil, secret.Secret{}, err
 	}
+	transport := http.DefaultTransport
 	if settings.CAFile != "" {
 		pem, err := os.ReadFile(settings.CAFile)
 		if err != nil {
@@ -120,16 +125,25 @@ func openClient(settings config.BAM) (*bam.Client, secret.Secret, error) {
 		if !ok {
 			return nil, secret.Secret{}, errors.New("当前 HTTP 客户端无法加载自定义 CA 证书")
 		}
-		transport := base.Clone()
-		transport.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
-		options = append(options, bam.WithHTTPClient(&http.Client{Transport: transport}))
+		tlsTransport := base.Clone()
+		tlsTransport.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
+		transport = tlsTransport
 	}
+	options = append(options, bam.WithHTTPClient(&http.Client{Transport: stagedTagTransport{transport}}))
 	client, err := bam.New(settings.URL, options...)
 	return client, password, err
 }
 
-func authentication(settings config.BAM) ([]bam.Option, secret.Secret, error) {
-	password, token, bearer := os.Getenv("BAM_PASSWORD"), os.Getenv("BAM_API_TOKEN"), os.Getenv("BAM_BEARER_TOKEN")
+func authentication(ctx context.Context, settings config.BAM) ([]bam.Option, secret.Secret, error) {
+	getenv := os.Getenv
+	if values, pinned := bootstrap.PinnedCredentials(ctx); pinned {
+		settings.Password.Secret = secret.Secret{}
+		getenv = func(key string) string { return values[key] }
+		if name := getenv("BAM_USERNAME"); name != "" {
+			settings.Username = name
+		}
+	}
+	password, token, bearer := getenv("BAM_PASSWORD"), getenv("BAM_API_TOKEN"), getenv("BAM_BEARER_TOKEN")
 	count := 0
 	for _, value := range []string{password, token, bearer} {
 		if value != "" {

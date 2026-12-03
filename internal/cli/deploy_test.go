@@ -134,7 +134,19 @@ func TestDeployWaitNeedsAnObservation(t *testing.T) {
 	})
 	for _, format := range []string{"text", "json"} {
 		code, out, diag := invokeHuman(t, path, "deploy", "wait", "42", "--format", format)
-		if code != 1 || out != "" || !strings.Contains(diag, "部署任务 42") {
+		empty := out == ""
+		if format == "json" {
+			var d struct {
+				Status string
+				Result json.RawMessage
+			}
+			empty = json.Unmarshal([]byte(out), &d) == nil && d.Status == "incomplete" && string(d.Result) == "null"
+		}
+		want := "部署任务 42"
+		if format == "json" {
+			want = "operation_failed"
+		}
+		if code != 1 || !empty || !strings.Contains(diag, want) {
 			t.Errorf("%s: exit %d, report %q, diagnostic %q", format, code, out, diag)
 		}
 	}

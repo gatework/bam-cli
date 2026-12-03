@@ -106,6 +106,10 @@ tasks:
 
 脚本使用 `--json --quiet` 获取带 `schema`、`generated` 和 `result` 的 JSON 文档，例如 `bam dns lookup` 的模式为 `bam.dns.lookup.v1`。`--format json` 与 `--json` 等价，`--format text` 使用原有中文报告。`--quiet` 隐藏执行进度和交互提示。
 
+使用 `--json` 查询时，即使参数校验提前结束，也会输出一个带 `status`、`issues` 和 `result` 的文档。失败原因可从 `issues[].code` 读取，已知参数还会给出 `field` 和 `reason`。例如输入无效的地址时，`bam ip` 返回退出码 2，错误字段为 `target`。
+
+离线 DNS 查询缺少已采集的证据时，`next_actions` 会保留原域名、环境及显式视图。运行 `bam dns zone get corp.example --view 42 --environment lab --json` 后，可审阅 `next_actions[0].cli` 并按元素传给子进程，随后用原命令复查。MCP 对地址分配、部署等人工操作返回 `requires_operator` 和 `result.cli`。缺少的对象、文件或服务类型见 `result.missing_inputs`。
+
 迁移脚本时，读取旧裸数组的 `jq '.[]'` 改为 `jq '.result[]'`，读取旧裸对象字段的 `jq '.state'` 改为 `jq '.result.state'`。根命令单域查询选中单个视图时，`.result` 仍为原始逐记录数组。`bam dns lookup` 和视图组查询返回逐域名、逐视图结果。
 
 退出码 `0` 表示命令完成，`1` 表示失败或结果未确认，`2` 表示参数或配置错误，`130` 表示操作中断。失败或中断时，若已取得部分结果，仍可从 `.result` 读取已完成和未完成的记录。

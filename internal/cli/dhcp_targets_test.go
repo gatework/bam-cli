@@ -161,7 +161,7 @@ func TestDHCPRangeAndGatewayPreflight(t *testing.T) {
 				"GET /networks/61/deploymentOptions": resourcePage(routers),
 			}
 			path, calls := mockDHCPTargets(t, reads, "")
-			code, out, errs := invoke(t, path, append(tc.args, "--no-deploy")...)
+			code, out, errs := invokeHuman(t, path, append(tc.args, "--no-deploy")...)
 			if writes := writeCalls(calls()); code == 0 || !strings.Contains(errs, tc.wanted) || len(writes) != 0 {
 				t.Errorf("exit %d, writes %v, result %s, stderr %s", code, writes, out, errs)
 			}
@@ -422,7 +422,7 @@ func TestDHCPRejectsInconsistentRoleEvidence(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path, requests := mockDHCPTargets(t, tc.reads, "")
-			code, out, errs := invoke(t, path, "ipam", "network", "update", dhcpCIDR, "--name", "office")
+			code, out, errs := invokeHuman(t, path, "ipam", "network", "update", dhcpCIDR, "--name", "office")
 			hasReason := slices.ContainsFunc(tc.reasons, func(word string) bool { return strings.Contains(errs, word) })
 			if writes := writeCalls(requests()); code != 1 || len(writes) != 0 || !strings.Contains(errs, dhcpCIDR) || !hasReason {
 				t.Fatalf("exit %d, writes %v, result %s, errors %s", code, writes, out, errs)

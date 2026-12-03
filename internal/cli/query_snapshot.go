@@ -17,9 +17,12 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"strconv"
+
 	"github.com/gatework/bam-cli/registration"
 	"github.com/gatework/netops/bootstrap"
 	ncli "github.com/gatework/netops/cli"
+	"github.com/gatework/netops/operator"
 	"github.com/gatework/netops/store/environment"
 	"github.com/gatework/netops/term"
 )
@@ -132,7 +135,11 @@ func (o *options) savedQuery(cmd *cobra.Command, args []string, run commandFunc)
 	}
 	shot, err := registration.ReadQuery(cmd.Context(), path, q)
 	if errors.Is(err, registration.ErrNoSnapshot) && o.json {
-		return errors.Join(err, ncli.WriteCommandResult(cmd, nil, map[string]any{"source": "unavailable", "reason": "not_collected", "next_action": map[string]any{"operation": q.Operation + ".refresh"}}))
+		action, e := refreshAction(cmd, args, name, q.Operation+".refresh")
+		if e != nil {
+			return e
+		}
+		return errors.Join(err, ncli.WriteCommandResult(cmd, nil, map[string]any{"source": "unavailable", "reason": "not_collected", "next_action": action}))
 	}
 	if err != nil {
 		return err
@@ -227,4 +234,52 @@ func writeFact(w io.Writer, indent string, v any) error {
 		return term.Printf(w, "%s\n", term.SingleLine(fmt.Sprint(v)))
 	}
 	return nil
+}
+
+func refreshAction(cmd *cobra.Command, args []string, environment, id string) (map[string]any, error) {
+	for _, route := range QueryRoutes() {
+		if route.Effect != "collect" || strings.TrimSuffix("bam."+route.Path, ".")+"."+route.Action != id {
+			continue
+		}
+		target := cmd
+		if id == "bam.ip.refresh" { // Both native address commands share one refresh action.
+			target, _, _ = cmd.Root().Find([]string{"ip"})
+		}
+		op, err := operator.BindRoute(target, RunOperation, route)
+		if err != nil {
+			return nil, err
+		}
+		in := map[string]any{"environment": environment}
+		keys := strings.Fields(route.Operands)
+
+		remaining := args
+		for _, k := range keys {
+			if len(remaining) == 0 {
+				return nil, operator.ErrArguments
+			}
+			in[k], remaining = remaining[0], remaining[1:]
+		}
+		if route.Tail != "" && len(remaining) > 0 {
+			in[route.Tail] = remaining
+		}
+		for k := range strings.FieldsSeq(route.Flags) {
+			f := cmd.Flag(k)
+			if !f.Changed {
+				continue
+			}
+			switch f.Value.Type() {
+			case "bool":
+				in[k], err = strconv.ParseBool(f.Value.String())
+			case "int", "int64":
+				in[k], err = strconv.ParseInt(f.Value.String(), 10, 64)
+			default:
+				in[k] = f.Value.String()
+			}
+			if err != nil {
+				return nil, err
+			}
+		}
+		return operator.NextAction(op, in)
+	}
+	return nil, operator.ErrNotFound
 }

@@ -14,6 +14,7 @@ import (
 
 	"github.com/gatework/bam"
 	"github.com/gatework/bam/ipam"
+	ncli "github.com/gatework/netops/cli"
 )
 
 func ipv4(raw string) (netip.Addr, error) {
@@ -121,7 +122,7 @@ func ipLookupCommand(o *options, name string) *cobra.Command {
 				return err
 			}
 			if _, err := parseMAC(args[0]); err != nil {
-				return invalid("请输入有效的 IPv4 或 MAC 地址")
+				return ncli.WithIssue(invalid("请输入有效的 IPv4 或 MAC 地址"), "target", "invalid_value")
 			}
 		}
 		return nil
@@ -137,7 +138,7 @@ func ipLookupCommand(o *options, name string) *cobra.Command {
 func (o *options) getMACAddresses(cmd *cobra.Command, api *session, raw string) error {
 	mac, err := parseMAC(raw)
 	if err != nil {
-		return invalid("请输入有效的 IPv4 或 MAC 地址")
+		return ncli.WithIssue(invalid("请输入有效的 IPv4 或 MAC 地址"), "target", "invalid_value")
 	}
 	ctx := cmd.Context()
 	client := ipam.New(api.client)
