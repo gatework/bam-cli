@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gatework/netops/evidence"
 	"github.com/gatework/netops/store/environment"
 )
 
@@ -168,6 +169,9 @@ func SaveQuery(ctx context.Context, path, name string, q QueryScope, value any) 
 		}
 		return nil
 	})
+	if err == nil {
+		evidence.Published(ctx, "bam", "snapshot_id", shot.ID)
+	}
 	return shot, errors.Join(err, db.Close())
 }
 

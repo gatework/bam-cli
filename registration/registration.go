@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"time"
 
+	"github.com/gatework/netops/evidence"
 	"github.com/gatework/netops/store/environment"
 )
 
@@ -68,6 +69,9 @@ func Save(ctx context.Context, path, name string, l Lookup) (Lookup, error) {
 		}
 		return nil
 	})
+	if err == nil {
+		evidence.Published(ctx, "bam", "lookup_id", l.ID)
+	}
 	return l, errors.Join(err, db.Close())
 }
 
