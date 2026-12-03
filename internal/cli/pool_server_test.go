@@ -43,7 +43,7 @@ func TestPoolServerReusesTheAssignedInterfaceOnAMultihomedBDDS(t *testing.T) {
 			reads := poolServerInventory()
 			reads["GET /configurations/1/servers"] = resourcePage(device, poolServerB)
 			path, calls := mockDHCPTargets(t, reads, "")
-			code, out, errs := invoke(t, path, "dhcp-pool", "update", dhcpCIDR, "--server", tc.selector, "--dry-run")
+			code, out, errs := invokeHuman(t, path, "dhcp-pool", "update", dhcpCIDR, "--server", tc.selector, "--dry-run")
 			if code != tc.code || code == 1 && !strings.Contains(errs, "接口") || len(writeCalls(calls())) != 0 {
 				t.Errorf("selector %s, exit %d, stdout %s, stderr %s", tc.selector, code, out, errs)
 			}
@@ -95,7 +95,7 @@ func TestPoolServerPreviewRejectsStaleInventory(t *testing.T) {
 	reads["GET /blocks/4/deploymentRoles"] = resourcePage()
 	reads["GET /interfaces/101"] = strings.Replace(poolServerInterface, "198.51.100.42", "198.51.100.72", 1)
 	path, calls := mockDHCPTargets(t, reads, "")
-	code, out, errs := invoke(t, path, "dhcp-pool", "update", dhcpCIDR, "--server", "198.51.100.42", "--dry-run")
+	code, out, errs := invokeHuman(t, path, "dhcp-pool", "update", dhcpCIDR, "--server", "198.51.100.42", "--dry-run")
 	if code != 1 || out != "" || !strings.Contains(errs, "接口") || len(writeCalls(calls())) != 0 {
 		t.Fatalf("exit %d, requests %v, result %s, stderr %s", code, calls(), out, errs)
 	}
@@ -291,7 +291,7 @@ func TestPoolServerRechecksRoleAfterNetworkCreation(t *testing.T) {
 				}
 				Deployments []dhcpDeploymentRow
 			}
-			if code != 1 || !strings.Contains(errs, "重新预览") || json.Unmarshal([]byte(out), &change) != nil ||
+			if code != 1 || !strings.Contains(errs, "operation_failed") || json.Unmarshal([]byte(out), &change) != nil ||
 				change.State != "partial" || len(change.Steps) < 2 || change.Steps[0].State != "complete" ||
 				change.Steps[0].Result.ID != 61 || change.Steps[1].State != "not_started" || change.Steps[1].Result.ID != 0 ||
 				change.Steps[1].WorkflowID != 0 || len(change.Deployments) != 0 {

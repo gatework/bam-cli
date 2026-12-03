@@ -26,6 +26,8 @@ import (
 
 type usageError struct{ error }
 
+func (e usageError) Unwrap() error { return e.error }
+
 func invalid(message string) error { return usageError{errors.New(message)} }
 
 type options struct {
@@ -67,7 +69,8 @@ func runWithInput(ctx context.Context, args []string, out, stderr io.Writer, in 
 	root.SetOut(output)
 	root.SetErr(stderr)
 	configureChineseHelp(root)
-	err := root.ExecuteContext(ctx)
+	cmd, err := root.ExecuteContextC(ctx)
+	ncli.ConfigureFailure(output, cmd, args, err)
 	if errors.Is(ctx.Err(), context.Canceled) || errors.Is(err, context.Canceled) {
 		fmt.Fprintln(stderr, "bam：操作已取消")
 		return term.ExitInterrupted
@@ -77,13 +80,15 @@ func runWithInput(ctx context.Context, args []string, out, stderr io.Writer, in 
 		return term.ExitError
 	}
 	if err != nil {
-		if message := displayError(err); message != "" {
+		code := term.ExitError
+		if _, ok := errors.AsType[usageError](err); ok || errors.Is(err, ncli.ErrUsage) {
+			code = term.ExitUsage
+		}
+		message := output.Diagnostic(code, displayError(err))
+		if message != "" {
 			_, _ = fmt.Fprintln(stderr, "bam：", message)
 		}
-		if _, ok := errors.AsType[usageError](err); ok || errors.Is(err, ncli.ErrUsage) {
-			return term.ExitUsage
-		}
-		return term.ExitError
+		return code
 	}
 	return term.ExitOK
 }
@@ -125,7 +130,7 @@ func (o *options) selectOutput(cmd *cobra.Command) error {
 		return nil
 	}
 	if cmd.Flags().Changed("json") && o.json != (o.format == "json") {
-		return invalid("--format 与 --json 冲突")
+		return ncli.WithIssue(invalid("--format 与 --json 冲突"), "format", "conflict")
 	}
 	switch o.format {
 	case "json":
@@ -168,7 +173,7 @@ func newRoot(opts *options) *cobra.Command {
 	flags.StringVar(&opts.format, "format", "", "输出格式（text、json）")
 	flags.BoolVar(&opts.quiet, "quiet", false, "隐藏执行进度和交互提示")
 	root.AddCommand(configCommands(opts), dnsCommands(opts), ipamCommands(opts), dhcpCommands(opts), deployCommands(opts), flushCommand(opts), forwardCommand(opts), batchCommand(opts), ipLookupCommand(opts, "ip"))
-	root.AddCommand(ipAssignCommand(opts), poolCommand(opts), bddsCommand(opts))
+	root.AddCommand(reviewedChangeCommand(opts), ipAssignCommand(opts), poolCommand(opts), bddsCommand(opts))
 	root.AddGroup(&cobra.Group{ID: "query", Title: "查询"}, &cobra.Group{ID: "change", Title: "变更"}, &cobra.Group{ID: "tools", Title: "辅助命令"})
 	for _, cmd := range root.Commands() {
 		switch cmd.Name() {

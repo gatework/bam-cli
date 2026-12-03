@@ -48,6 +48,10 @@ func bddsCommand(o *options) *cobra.Command {
 }
 
 func (api *session) bddsInventory(ctx context.Context, detail bool) ([]bddsDevice, error) {
+	return api.serverInventory(ctx, detail, false)
+}
+
+func (api *session) serverInventory(ctx context.Context, detail, requireBDDS bool) ([]bddsDevice, error) {
 	configurationID := api.settings.BAM.ConfigurationID
 	servers := bam.ChildCollection[bddsDevice](api.client, "configurations", configurationID, "servers")
 	fields := []string{"id", "type", "name", "profile", "configuration.id", "embed(interfaces)", "_embedded.interfaces"}
@@ -62,6 +66,9 @@ func (api *session) bddsInventory(ctx context.Context, detail bool) ([]bddsDevic
 			return nil, err
 		}
 		if !isBDDS(device.Server) {
+			if requireBDDS {
+				return nil, fmt.Errorf("BAM configuration contains an unclassified server %d", device.ID)
+			}
 			continue
 		}
 		if err := device.checkInterfaces(configurationID, interfaceOwners); err != nil {

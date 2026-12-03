@@ -121,14 +121,14 @@ func TestDailyRecordSet(t *testing.T) {
 	existingExternal.Store(false)
 	wrongAlias.Store(true)
 	code, out, errs := invoke(t, path, "dns", "alias.example.test", "--cname", "target.example.test", "--no-deploy")
-	if code != 1 || !strings.Contains(out, `"state":"unconfirmed"`) || !strings.Contains(errs, "wrong.example.test") {
+	if code != 1 || !strings.Contains(out, `"state":"unconfirmed"`) || strings.Contains(errs, "wrong.example.test") || !strings.Contains(errs, "operation_failed") {
 		t.Fatalf("wrong alias: exit %d, result %s, stderr %s", code, out, errs)
 	}
 	wrongAlias.Store(false)
 	wrongExternal.Store(true)
 	beforeAlias := writes.Load()
 	code, out, errs = invoke(t, path, "dns", "external.example.test", "--cname", "origin.external.test", "--external", "--no-deploy")
-	if code != 1 || writes.Load() != beforeAlias || !strings.Contains(out, `"state":"not_started"`) || !strings.Contains(errs, "wrong.external.test") {
+	if code != 1 || writes.Load() != beforeAlias || !strings.Contains(out, `"state":"not_started"`) || strings.Contains(errs, "wrong.external.test") || !strings.Contains(errs, "operation_failed") {
 		t.Fatalf("wrong external target: exit %d, writes %d, result %s, stderr %s", code, writes.Load(), out, errs)
 	}
 }
@@ -247,7 +247,7 @@ func TestDailyPoolUpdatesNetworkOption(t *testing.T) {
 			t.Fatalf("unchanged: exit %d, result %s, errors %s", code, out, errs)
 		}
 	}
-	code, _, errs := invoke(t, path, "dhcp-pool", "add", "192.0.2.0/24", "--gateway", "192.0.2.12", "--no-deploy")
+	code, _, errs := invokeHuman(t, path, "dhcp-pool", "add", "192.0.2.0/24", "--gateway", "192.0.2.12", "--no-deploy")
 	if code == 0 || writes.Load() != 0 || !strings.Contains(errs, "现有地址池") {
 		t.Fatalf("gateway conflict: exit %d, writes %d, errors %s", code, writes.Load(), errs)
 	}
@@ -261,7 +261,7 @@ func TestDailyPoolUpdatesNetworkOption(t *testing.T) {
 		t.Fatalf("unchanged range: exit %d, result %s, errors %s", code, out, errs)
 	}
 	resize := []string{"dhcp-pool", "update", "192.0.2.0/24", "--start", "192.0.2.10", "--end", "192.0.2.24", "--no-deploy"}
-	code, _, errs = invoke(t, path, resize...)
+	code, _, errs = invokeHuman(t, path, resize...)
 	if code == 0 || writes.Load() != 1 || !strings.Contains(errs, "--range-id") {
 		t.Fatalf("ambiguous range: exit %d, writes %d, errors %s", code, writes.Load(), errs)
 	}
@@ -332,7 +332,7 @@ func TestDailyDNSAddsNewNameUnderForwardingZone(t *testing.T) {
 	}
 	for _, protected := range []string{"example.test", "old.example.test"} {
 		args[1] = protected
-		code, out, errs := invoke(t, path, args...)
+		code, out, errs := invokeHuman(t, path, args...)
 		if code != 2 || out != "" || !strings.Contains(errs, "已有") {
 			t.Fatalf("existing %s: exit %d, result %s, errors %s", protected, code, out, errs)
 		}
@@ -394,7 +394,7 @@ func TestDailyDNSApexUsesAbsoluteName(t *testing.T) {
 	add := []string{"dns", "record", "add", "app.example.test", "--zone", "app.example.test", "--data", "192.0.2.20", "--no-deploy"}
 	code, result, stderr := invoke(t, path, add...)
 	if code != 1 || !strings.Contains(result, `"state":"unconfirmed"`) || !strings.Contains(result, `"result":{"id":54}`) ||
-		!strings.Contains(stderr, "app.app.example.test") {
+		strings.Contains(stderr, "app.app.example.test") || !strings.Contains(stderr, "operation_failed") {
 		t.Fatalf("record add accepted wrong owner: exit %d, result %s, stderr %s", code, result, stderr)
 	}
 	wrongOwner.Store(false)
@@ -404,7 +404,7 @@ func TestDailyDNSApexUsesAbsoluteName(t *testing.T) {
 	}
 	wrongType.Store(true)
 	code, result, stderr = invoke(t, path, add...)
-	if code != 1 || !strings.Contains(result, `"state":"unconfirmed"`) || strings.Contains(result, `"id":0`) || !strings.Contains(stderr, "新建 DNS 记录失败") {
+	if code != 1 || !strings.Contains(result, `"state":"unconfirmed"`) || strings.Contains(result, `"id":0`) || !strings.Contains(stderr, "operation_failed") {
 		t.Fatalf("record add accepted wrong type: exit %d, result %s, stderr %s", code, result, stderr)
 	}
 }

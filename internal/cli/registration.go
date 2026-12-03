@@ -24,7 +24,7 @@ func (o *options) registeredAddress(cmd *cobra.Command, args []string) error {
 	} else {
 		mac, e := parseMAC(args[0])
 		if e != nil {
-			return invalid("请输入有效的 IPv4 或 MAC 地址")
+			return ncli.WithIssue(invalid("请输入有效的 IPv4 或 MAC 地址"), "target", "invalid_value")
 		}
 		subject = strings.ToLower(strings.ReplaceAll(mac.String(), "-", ":"))
 	}
@@ -42,7 +42,11 @@ func (o *options) registeredAddress(cmd *cobra.Command, args []string) error {
 	}
 	lookups, err := registration.Read(cmd.Context(), path, subject)
 	if errors.Is(err, registration.ErrNoEvidence) && o.json {
-		docErr := ncli.WriteCommandResult(cmd, []registration.Lookup{}, map[string]any{"source": "unavailable", "reason": "not_collected", "next_action": map[string]any{"operation": "bam.ip.refresh", "arguments": map[string]string{"target": subject, "environment": name}}})
+		action, e := refreshAction(cmd, []string{subject}, name, "bam.ip.refresh")
+		if e != nil {
+			return e
+		}
+		docErr := ncli.WriteCommandResult(cmd, []registration.Lookup{}, map[string]any{"source": "unavailable", "reason": "not_collected", "next_action": action})
 		return errors.Join(err, docErr)
 	}
 	if err != nil {

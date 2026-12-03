@@ -197,7 +197,7 @@ func TestInvalidDNSScopeStopsBeforeBAM(t *testing.T) {
 func TestDNSScopePreflightsLaterViewBeforeWrites(t *testing.T) {
 	path, bam := mockDNSScope(t, 2)
 	for _, args := range [][]string{{"dns", "app.example.test", "192.0.2.2"}, {"forward", "new.example.test"}} {
-		code, out, errs := invoke(t, path, append(args, "--no-deploy")...)
+		code, out, errs := invokeHuman(t, path, append(args, "--no-deploy")...)
 		if code != 1 || !strings.Contains(errs, "14") || !strings.Contains(errs, "Configuration") || bam.writes.Load() != 0 {
 			t.Fatalf("%v: exit %d, writes %d, %s %s", args, code, bam.writes.Load(), out, errs)
 		}

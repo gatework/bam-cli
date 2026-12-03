@@ -73,7 +73,7 @@ func buildFixtureBinary(t *testing.T) string {
 	t.Helper()
 	binary := filepath.Join(t.TempDir(), "bam")
 	cmd := exec.CommandContext(t.Context(), "go", "build", "-o", binary, ".")
-	cmd.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=-mod=readonly")
+	cmd.Env = append(os.Environ(), "GOFLAGS=-mod=readonly")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build bam: %v\n%s", err, out)
 	}

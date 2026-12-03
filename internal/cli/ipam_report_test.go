@@ -73,7 +73,7 @@ func TestNetworkLookupStopsOnceAmbiguityIsProven(t *testing.T) {
 				}
 				send(t, w, strings.TrimSuffix(tc.data, "}")+`,"_links":{"next":{"href":"?offset=20"}}}`)
 			})
-			code, out, errs := invoke(t, path, "ipam", "network", "add", dhcpCIDR, "--no-deploy")
+			code, out, errs := invokeHuman(t, path, "ipam", "network", "add", dhcpCIDR, "--no-deploy")
 			if code != 1 || out != "" || pages.Load() != tc.pages || !strings.Contains(errs, tc.wantErr) {
 				t.Fatalf("exit %d, pages %d, result %s, stderr %s", code, pages.Load(), out, errs)
 			}

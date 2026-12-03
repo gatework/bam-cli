@@ -91,7 +91,12 @@ func TestOutputFormatWithOfflineConfiguration(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			code, out, errs := invokeHuman(t, missing, append([]string{"config", "show"}, tc.flags...)...)
-			if code != 2 || out != "" || !strings.Contains(errs, tc.message) || strings.Contains(errs, "文件不存在") {
+			valid := out == "" && strings.Contains(errs, tc.message)
+			if tc.name == "conflicting" {
+				var d struct{ Status string }
+				valid = json.Unmarshal([]byte(out), &d) == nil && d.Status == "invalid" && strings.Contains(errs, "conflict")
+			}
+			if code != 2 || !valid || strings.Contains(errs, "文件不存在") {
 				t.Fatalf("exit %d, stdout %q, stderr %q", code, out, errs)
 			}
 		})
@@ -134,7 +139,7 @@ func TestRecordListReportsMissingZoneAndCredential(t *testing.T) {
 		{nil, "用 --zone 指定"},
 		{[]string{"--zone", "example.test"}, "缺少 BAM 凭据"},
 	} {
-		code, _, stderr := invoke(t, path, append([]string{"dns", "record", "list"}, tc.flags...)...)
+		code, _, stderr := invokeHuman(t, path, append([]string{"dns", "record", "list"}, tc.flags...)...)
 		if code != 2 || !strings.Contains(stderr, tc.message) {
 			t.Errorf("flags %v: exit %d, stderr %s", tc.flags, code, stderr)
 		}

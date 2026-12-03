@@ -194,7 +194,7 @@ func TestBDDSRejectsAnInterfaceClaimedAcrossPages(t *testing.T) {
 		}
 		send(t, w, resourcePage(strings.Replace(poolServerB, `"id":106`, `"id":101`, 1)))
 	})
-	code, out, errs := invoke(t, path, "bdds", "--detail")
+	code, out, errs := invokeHuman(t, path, "bdds", "--detail")
 	if code != 1 || out != "" || !strings.Contains(errs, "101") {
 		t.Fatalf("exit %d, result %s, stderr %s", code, out, errs)
 	}
