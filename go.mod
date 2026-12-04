@@ -6,7 +6,7 @@ require (
 	github.com/gatework/bam v0.4.2
 	github.com/gatework/expect v0.7.0
 	github.com/gatework/net-connector v0.21.0
-	github.com/gatework/netops v0.23.0
+	github.com/gatework/netops v0.24.0
 	github.com/gliderlabs/ssh v0.3.8
 	github.com/miekg/dns v1.1.73
 	github.com/muesli/cancelreader v0.2.2
