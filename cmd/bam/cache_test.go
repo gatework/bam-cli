@@ -72,8 +72,7 @@ func decodeResult(t *testing.T, output []byte, schema string, rows any) {
 func buildFixtureBinary(t *testing.T) string {
 	t.Helper()
 	binary := filepath.Join(t.TempDir(), "bam")
-	cmd := exec.CommandContext(t.Context(), "go", "build", "-o", binary, ".")
-	cmd.Env = append(os.Environ(), "GOFLAGS=-mod=readonly")
+	cmd := exec.CommandContext(t.Context(), "go", "build", "-mod=readonly", "-o", binary, ".")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build bam: %v\n%s", err, out)
 	}

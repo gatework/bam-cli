@@ -193,7 +193,11 @@ func (o *options) recordAction(cmd *cobra.Command, api *session, zone dns.Zone, 
 		return o.addRecord(cmd, api, zone, args[0], input)
 	}
 	if action == "list" {
-		items, err := collect(records.Search(ctx, dns.RecordQuery{AbsoluteName: input.owner}))
+		var options bam.ListOptions
+		if input.owner != "" {
+			options.Where = bam.Match("absoluteName", input.owner)
+		}
+		items, err := collect(records.All(ctx, options))
 		if err != nil {
 			return err
 		}

@@ -173,13 +173,13 @@ func newRoot(opts *options) *cobra.Command {
 	flags.StringVar(&opts.format, "format", "", "输出格式（text、json）")
 	flags.BoolVar(&opts.quiet, "quiet", false, "隐藏执行进度和交互提示")
 	root.AddCommand(configCommands(opts), dnsCommands(opts), ipamCommands(opts), dhcpCommands(opts), deployCommands(opts), flushCommand(opts), forwardCommand(opts), batchCommand(opts), ipLookupCommand(opts, "ip"))
-	root.AddCommand(reviewedChangeCommand(opts), ipAssignCommand(opts), poolCommand(opts), bddsCommand(opts))
+	root.AddCommand(hostCommands(opts), reviewedChangeCommand(opts), ipAssignCommand(opts), poolCommand(opts), bddsCommand(opts))
 	root.AddGroup(&cobra.Group{ID: "query", Title: "查询"}, &cobra.Group{ID: "change", Title: "变更"}, &cobra.Group{ID: "tools", Title: "辅助命令"})
 	for _, cmd := range root.Commands() {
 		switch cmd.Name() {
 		case "ip", "dhcp-pool", "bdds":
 			cmd.GroupID = "query"
-		case "ip-assign", "dns", "forward", "flush", "batch":
+		case "host", "ip-assign", "dns", "forward", "flush", "batch":
 			cmd.GroupID = "change"
 		case "dhcp", "ipam":
 			cmd.Hidden = true

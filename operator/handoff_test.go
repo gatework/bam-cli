@@ -23,6 +23,10 @@ func TestHumanRoutesCarryInputsWithoutExecutingBAM(t *testing.T) {
 		want    []string
 		missing string
 	}{
+		{"bam.host.add", nil, nil, "domain"},
+		{"bam.host.add", map[string]any{"domain": "node.example.test", "network": "192.0.2.0/24", "next": true, "view": int64(10)}, []string{"--network=192.0.2.0/24", "--next=true", "--view=10", "--", "node.example.test"}, ""},
+		{"bam.host.resume", map[string]any{"execution-id": "00112233445566778899aabbccddeeff", "apply": true}, []string{"--apply=true", "--", "00112233445566778899aabbccddeeff"}, ""},
+		{"bam.host.resume", map[string]any{"execution-id": "00112233445566778899aabbccddeeff", "confirmed-ip": "192.0.2.8"}, []string{"--confirmed-ip=192.0.2.8", "--", "00112233445566778899aabbccddeeff"}, ""},
 		{"bam.ip-assign", nil, nil, "ip"},
 		{"bam.ip-assign", map[string]any{"ip": "192.0.2.20", "mac": "02:00:00:00:00:08", "dry-run": true}, []string{"--dry-run=true", "--", "192.0.2.20", "02:00:00:00:00:08"}, ""},
 		{"bam.deploy.submit", map[string]any{"service": "dns", "server-id": []int64{10, 11}}, []string{"--server-id=10", "--server-id=11", "--", "dns"}, ""},

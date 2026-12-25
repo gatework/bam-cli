@@ -12,8 +12,8 @@ github.com/cpuguy83/go-md2man/v2 v2.0.6/go.mod h1:oOW0eioCTA6cOiMLiUPZOpcVxMig6N
 github.com/davecgh/go-spew v1.1.0/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
 github.com/dustin/go-humanize v1.1.0 h1:dbKTrvD0klcbBV/h4AWJdMuZogJACoMlvWIWZ5b2xWg=
 github.com/dustin/go-humanize v1.1.0/go.mod h1:hc1CvRkJMsgxqjmjMQF3QNRAZBwY8AXBAzKYoSX9sFI=
-github.com/gatework/bam v0.4.2 h1:Y07oTA8q+RYcJcrT7awXZNtLU5dipUEFHpCIPyeTC0A=
-github.com/gatework/bam v0.4.2/go.mod h1:cQi7D7KHVSp355nGMboutpfiIfJfUL0bdXMyJUYilgg=
+github.com/gatework/bam v0.5.0 h1:awKQu7oQi/PpY8XQaYF/sS3VkdmtH7aO1rHnz3tc7WM=
+github.com/gatework/bam v0.5.0/go.mod h1:cQi7D7KHVSp355nGMboutpfiIfJfUL0bdXMyJUYilgg=
 github.com/gatework/expect v0.7.0 h1:pNjDzmj1Hbg8ktX4orXgwlytLw8i2kDyruFtckVbKvA=
 github.com/gatework/expect v0.7.0/go.mod h1:bmoo81yNGuZ5ttlywLx5xUad51hdCRG9RO9Jc1Q7LDU=
 github.com/gatework/net-connector v0.21.0 h1:EJKfWcdbf3ipETxGW6tJ9t1q8DE9pPHm9yDaPqAZ7rc=

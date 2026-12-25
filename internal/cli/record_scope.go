@@ -123,7 +123,7 @@ func (api *session) updateRecord(ctx context.Context, zone dns.Zone, record dns.
 // Host PUTs must carry the existing PTR setting and every address relationship.
 // The full record document may omit those relationships even when the host has addresses.
 func (api *session) preserveHostLinks(ctx context.Context, doc bam.Document, id int64, changes dns.RecordChanges) error {
-	if _, ok := doc["reverseRecord"]; !ok {
+	if raw := string(doc["reverseRecord"]); raw != "true" && raw != "false" {
 		return errors.New("BAM 未返回 Host 的反向记录设置")
 	}
 	if host, ok := changes.(dns.HostChanges); ok && host.Addresses.IsSet() {
