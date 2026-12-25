@@ -31,6 +31,10 @@ func humanInputs(item op.Operation, root *cobra.Command) op.Operation {
 		one("range-id")
 	case "dhcp.reservation.add", "dhcp.reservation.delete", "dhcp.reservation.fix", "dhcp.reservation.update":
 		one("ip")
+	case "host.add":
+		one("domain")
+	case "host.resume":
+		one("execution-id")
 	case "ip-assign":
 		parts = []op.HandoffOperand{{Name: "ip"}, {Name: "mac", Optional: true}}
 	case "dns":

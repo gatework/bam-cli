@@ -7,7 +7,7 @@
 也可以用 Go 安装指定版本。
 
 ```sh
-go install github.com/gatework/bam-cli/cmd/bam@v0.2.0
+go install github.com/gatework/bam-cli/cmd/bam@v0.4.0
 bam --version
 ```
 
@@ -25,6 +25,29 @@ bin/bam --config bam.example.yml config check
 - **BAM REST API。** 设置 `BAM_PASSWORD`、`BAM_API_TOKEN`（REST v2 API 令牌）或 `BAM_BEARER_TOKEN` 中的一项。三项都为空时，读取私有配置中的 `bam.password`。密码和 API 令牌认证都需要 `bam.username`。BAM 使用内部 CA 时，用 `bam.ca_file` 指定 CA 证书，并确保访问地址与服务端证书匹配。 原 Ruby 使用内网 HTTP 时，可显式设置 `bam.url: http://<BAM地址>`。HTTP 会以明文发送认证请求。
 - **BDDS SSH。** 可用 `ssh.identity_file` 指定密钥，密钥口令通过 `BAM_SSH_PASSPHRASE` 传入。也可用 `BAM_SSH_PASSWORD` 或 `ssh.password`，环境变量优先。交互终端在缺少凭据时提示一次并隐藏输入。非交互、`--json` 和 `--quiet` 调用需要预先配置凭据。普通目标的主机密钥须先核验并加入 `known_hosts`。受控代理端点可列入 `ssh.proxy_hosts`，连接时自动登记或更新指纹，写入配置目录下的 `bam-proxy.known_hosts`。该文件须与常规 `known_hosts` 分开。配置检查会识别目录别名、已有硬链接和悬空符号链接。尚未创建的文件若位于同一目录，名称须能在忽略大小写时区分。此模式信任代理路径提供的主机密钥，dry-run 也会建立 SSH 连接并更新该专用文件。
 - **配置权限。** 含密码的配置文件应设为 `0600`。`bam config show` 会隐藏两类密码字段。
+
+## 主机上线和恢复
+
+从 v0.4.0 开始可使用 `bam host`。
+主机上线始终读取当前 BAM 状态，默认只预览。单视图和视图组必须显式二选一。
+
+```sh
+bam host add node.example.test --network 192.0.2.0/24 --ip 192.0.2.8 --view 10
+bam host add node.example.test --network 192.0.2.0/24 --next --view-group site --deploy
+bam host add node.example.test --network 192.0.2.0/24 --next --view-group site --apply --deploy --wait
+bam host resume "$EXECUTION_ID"
+bam host resume "$EXECUTION_ID" --apply
+```
+
+1. 先核对配置、网段、所有视图和各自最具体的普通区域。拒绝网络地址、广播地址、网关、同名 CNAME、冲突的 Generic 记录、动态主机和不明归属。不会创建区域。
+2. `--next` 优先复用目标网段内唯一且归属一致的静态 IPv4。出现多个候选时用 `--ip` 指定。需要新地址时，所有视图共享一次 BAM 分配。已有 Host 只追加关联，保留原有 A、AAAA、TTL 和 PTR。新建 Host 默认关闭 PTR，显式 `--ptr` 才启用。
+3. `--apply` 才发出写入。逐视图回读后再次核验全部配置。即便未部署，设备的动态更新或即时部署策略也可能生效。BAM 回读无法证明客户端已收到预期的 DNS 应答。
+4. `--deploy` 在预检时沿区域到视图的层级解析权威角色，涉及 PTR 时也检查网段和父地址块。归属不明会阻止本次写入。与 `--apply` 一起使用且全部核验通过后，按服务器 ID 去重并逐台提交**完整 DNS 部署**。这可能同时发布其他待部署变更。预览能列出目标服务器，无法枚举其他变更。`--wait` 需要上述两个开关。
+5. 使用 `--json` 可读取 `result.execution_id`、`records`、`allocation` 和 `deployments`。回执保存在该环境工具目录下的 `hosts/attempts/<执行 ID>/host.json`。保留这个私有目录，恢复时使用原环境、BAM 服务和配置。恢复会重新读取资源，已确认的关联不会重写，已取得任务 ID 的部署不会重提。部署和等待仍需显式选择。
+
+遇到审批、分配结果未知或部分成功时，保留执行 ID，先核对 BAM 工作流、地址归属和部署历史。未经确认的写入不会自动重放，也不会自动回滚已成功的视图。若 `--next` 没有返回可确认的分配结果，必须人工对账。新执行遇到未完成的同名同网段操作时会提示对应回执。并发保护只覆盖使用同一回执目录的进程。
+
+仅在原 `--next` 结果不明且已人工确认实际分配地址时，使用 `bam host resume "$EXECUTION_ID" --confirmed-ip 192.0.2.8` 预览。确认无误后给同一命令加 `--apply`。此路径只会回读原网段内已存在、归属一致的 STATIC 地址并补缺。地址不存在、属于其他主机或与现有视图冲突时都会停止，不会再次分配。
 
 ## 常用操作
 
