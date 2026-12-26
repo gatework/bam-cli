@@ -86,6 +86,7 @@ func (e *hostExecution) start(ctx context.Context, st *store.Store, index string
 	if err != nil {
 		return err
 	}
+	defer attempt.Close()
 	e.run.ID = attempt.ID
 	if err = e.save(ctx, e.run); err != nil {
 		return err
@@ -129,6 +130,7 @@ func readHostRun(ctx context.Context, st *store.Store, id, scope string) (HostRu
 	if err != nil {
 		return HostRun{}, err
 	}
+	defer a.Close()
 	var r HostRun
 	if err = st.ReadJSON(ctx, hostPath(id), 4<<20, &r); err != nil {
 		return HostRun{}, err

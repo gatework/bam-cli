@@ -85,8 +85,8 @@ func testStagedSave(t *testing.T, failRelease bool) {
 	s := &stagedBAM{}
 	s.name.Store("original")
 	s.tag.Store(`"v1"`)
-	leaseDir := t.TempDir()
-	t.Setenv("GATEWORK_LEASES_DIR", leaseDir)
+	t.Setenv("GATEWORK_LEASES_DIR", t.TempDir())
+	leaseDir := (bootstrap.Env{Environ: bootstrap.Environ(os.Environ())}).SharedDir(bootstrap.LeaseArea)
 	config, _ := mockBAM(t, func(w http.ResponseWriter, r *http.Request) {
 		if failRelease && r.Method == http.MethodPut && !s.race.Load() {
 			// Make the existing lease unreadable only after admitting the write.

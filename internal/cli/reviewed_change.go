@@ -165,6 +165,7 @@ func (a stagedCommand) reference(ctx context.Context, st *store.Store) (string, 
 	if err != nil {
 		return "", err
 	}
+	defer attempt.Close()
 	return attempt.Plan, nil
 }
 
@@ -216,6 +217,7 @@ func applyStaged(ctx context.Context, api *session, st *store.Store, layout boot
 	if err != nil {
 		return "", err
 	}
+	defer a.Close()
 	keys := make([]string, len(ds))
 	for i, d := range ds {
 		keys[i] = lease.Key(d)
