@@ -40,7 +40,7 @@ bam help dns                                     # 查看参数和示例
 
 ## 安装和配置
 
-从 [GitHub Releases](https://github.com/gatework/bam-cli/releases) 下载对应 macOS 或 Linux、amd64 或 arm64 的压缩包和 `SHA256SUMS`。解压前在 Linux 上执行 `sha256sum --ignore-missing -c SHA256SUMS`，在 macOS 上用 `shasum -a 256` 计算并逐项核对。压缩包包含 `bam` 和配置示例。
+从 [GitHub Releases](https://github.com/gatework/bam-cli/releases) 下载对应 macOS arm64、Linux amd64 或 Linux arm64 的压缩包和 `SHA256SUMS`。解压前在 Linux 上执行 `sha256sum --ignore-missing -c SHA256SUMS`，在 macOS 上用 `shasum -a 256` 计算并逐项核对。压缩包包含 `bam` 和配置示例。
 
 使用 Go 1.26 或更高版本从源码构建，检查[示例配置](bam.example.yml)。
 
