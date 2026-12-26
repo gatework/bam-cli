@@ -2,6 +2,10 @@
 
 `bam` 是管理 BlueCat Address Manager（BAM）和 DNS/DHCP Server（BDDS）的 Go 命令行工具，以 BAM 9.6 REST v2 为基线。
 
+## 从 v0.5 升级
+
+本版继续使用 BAM SDK v0.6.0，私有数据改用 [netops v1 目录](https://github.com/gatework/netops/blob/v1.1.0/docs/v1.md)。切换前保留原程序和原数据，按原回执核实未决变更。新目录没有旧回执时，先回读 BAM 核对状态，避免重复写入。
+
 ## 常用操作
 
 ```sh

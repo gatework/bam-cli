@@ -4,9 +4,9 @@ go 1.26.0
 
 require (
 	github.com/gatework/bam v0.6.0
-	github.com/gatework/expect v0.7.0
-	github.com/gatework/net-connector v0.22.0
-	github.com/gatework/netops v0.25.0
+	github.com/gatework/expect v0.10.1
+	github.com/gatework/net-connector v0.26.0
+	github.com/gatework/netops v1.1.0
 	github.com/gliderlabs/ssh v0.3.8
 	github.com/miekg/dns v1.1.73
 	github.com/muesli/cancelreader v0.2.2
@@ -19,7 +19,6 @@ require (
 
 require (
 	github.com/anmitsu/go-shlex v0.0.0-20200514113438-38f4b401e2be // indirect
-	github.com/caarlos0/env/v11 v11.4.2 // indirect
 	github.com/charmbracelet/x/ansi v0.12.0 // indirect
 	github.com/clipperhouse/displaywidth v0.11.0 // indirect
 	github.com/clipperhouse/uax29/v2 v2.7.0 // indirect
@@ -42,7 +41,6 @@ require (
 	github.com/pkg/sftp v1.13.13 // indirect
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
 	github.com/skeema/knownhosts v1.3.3 // indirect
-	go4.org/netipx v0.0.0-20260823151212-3075585bcbeb // indirect
 	golang.org/x/net v0.64.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect

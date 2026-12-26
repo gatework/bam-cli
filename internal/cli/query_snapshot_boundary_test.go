@@ -13,15 +13,16 @@ import (
 
 	"github.com/gatework/bam-cli/operator"
 	"github.com/gatework/bam-cli/registration"
+	"github.com/gatework/netops/bootstrap"
 	op "github.com/gatework/netops/operator"
 	"github.com/gatework/netops/store/environment"
 )
 
 func TestOfflineReadsRejectMisplacedEnvironment(t *testing.T) {
-	root := t.TempDir()
-	t.Setenv("GATEWORK_DATA_HOME", root)
+	t.Setenv("GATEWORK_DATA_HOME", t.TempDir())
 	t.Setenv("GATEWORK_CONFIG_HOME", t.TempDir())
 	t.Setenv("GATEWORK_ENVIRONMENT", "default")
+	root := (bootstrap.Env{Environ: bootstrap.Environ(os.Environ())}).DataRoot()
 	var requests atomic.Int32
 	path, server := mockBAM(t, func(w http.ResponseWriter, _ *http.Request) {
 		requests.Add(1)
