@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## v0.6.2（2026-12-26）
+
+- 升级至 netops v1.2.1，修复并发首次打开同一环境库时，SQLite 切换 WAL 模式可能导致写入失败的问题。保留已有数据格式，无需迁移。
+
 ## v0.6.1（2026-12-26）
 
 - 更新 netops、net-connector 和 expect。发行包提供 macOS arm64、Linux amd64 和 Linux arm64 版本。
