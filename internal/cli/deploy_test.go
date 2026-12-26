@@ -47,9 +47,18 @@ func TestCRUDSubmitsDeploymentWithoutServerFlag(t *testing.T) {
 		case "GET /api/v2/views/10":
 			send(t, w, `{"id":10,"type":"View","configuration":{"id":1}}`)
 		case "GET /api/v2/views/10/deploymentRoles":
-			send(t, w, `{"count":1,"data":[{"id":70,"type":"DNSDeploymentRole","roleType":"FORWARDING"}]}`)
+			send(t, w, resourcePage(
+				`{"id":70,"type":"DNSDeploymentRole","roleType":"FORWARDING"}`,
+				`{"id":72,"type":"DNSDeploymentRole","roleType":"FORWARDING"}`,
+			))
 		case "GET /api/v2/deploymentRoles/70/interfaces":
-			send(t, w, `{"count":2,"data":[{"id":101,"type":"NetworkInterface"},{"id":102,"type":"NetworkInterface"}]}`)
+			send(t, w, resourcePage(
+				`{"id":101,"type":"NetworkInterface"}`,
+				`{"id":102,"type":"NetworkInterface","deploymentRoleInterfaceType":"SERVICE"}`,
+				`{"id":103,"type":"NetworkInterface","deploymentRoleInterfaceType":"MANAGEMENT"}`,
+			))
+		case "GET /api/v2/deploymentRoles/72/interfaces":
+			send(t, w, resourcePage(`{"id":101,"type":"NetworkInterface","deploymentRoleInterfaceType":"SERVICE"}`))
 		case "GET /api/v2/interfaces/101":
 			send(t, w, `{"id":101,"type":"NetworkInterface","server":{"id":200},"configuration":{"id":1}}`)
 		case "GET /api/v2/interfaces/102":
@@ -92,15 +101,42 @@ func TestCRUDSubmitsDeploymentWithoutServerFlag(t *testing.T) {
 			w.WriteHeader(http.StatusNotFound)
 		}
 	})
-	code, out, errs := invoke(t, path, "dns", "record", "delete", "44", "--zone", "example.test")
+	code, out, errs := invoke(t, path, confirmed(t, path, "dns", "record", "delete", "44", "--zone", "example.test", "--apply", "--deploy")...)
 	if code != 1 || deleted.Load() != 1 || dnsSubmitted.Load() != 2 ||
 		!strings.Contains(out, `"state":"partial"`) ||
 		!strings.Contains(out, `"server_id":201,"task_id":103,"state":"QUEUED"`) {
 		t.Fatalf("DNS exit %d, deleted %d, submissions %d, stdout %s, stderr %s", code, deleted.Load(), dnsSubmitted.Load(), out, errs)
 	}
-	code, out, errs = invoke(t, path, "dhcp", "range", "update", "9", "--network", "192.0.2.0/24", "--name", "office")
+	code, out, errs = invoke(t, path, "dhcp", "range", "update", "9", "--network", "192.0.2.0/24", "--name", "office", "--apply", "--deploy")
 	if code != 0 || updated.Load() != 1 || dhcpSubmitted.Load() != 1 || !strings.Contains(out, `"state":"submitted"`) {
 		t.Fatalf("DHCP exit %d, updated %d, submissions %d, stdout %s, stderr %s", code, updated.Load(), dhcpSubmitted.Load(), out, errs)
+	}
+}
+
+func TestDeployOptionsRequireService(t *testing.T) {
+	t.Parallel()
+	for _, options := range [][]string{
+		{"--apply"}, {"--server-id=10"}, {"--network", "192.0.2.0/24"}, {"--apply", "--wait"},
+	} {
+		code, out, diag := invokeHuman(t, "/missing/bam.yml", append([]string{"deploy"}, options...)...)
+		if code != 2 || out != "" || !strings.Contains(diag, "bam deploy dns") || !strings.Contains(diag, "bam deploy dhcp") {
+			t.Errorf("%v exit %d, stdout %s, stderr %s", options, code, out, diag)
+		}
+	}
+}
+
+func TestDeployPreviewExplainsHowToApply(t *testing.T) {
+	path, _ := mockBAM(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v2/servers/200" {
+			t.Errorf("unexpected deployment request %s %s", r.Method, r.URL)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		send(t, w, `{"id":200,"type":"Server","name":"BDDS01","configuration":{"id":1}}`)
+	})
+	code, out, errs := invokeHuman(t, path, "deploy", "dns", "--server-id", "200")
+	if code != 0 || !strings.Contains(out, "BDDS01") || !strings.Contains(out, "--apply") || !strings.Contains(out, "完整服务部署") {
+		t.Fatalf("preview exit %d, stdout %s, stderr %s", code, out, errs)
 	}
 }
 
@@ -118,7 +154,7 @@ func TestDeployWaitReportsUnconfirmedTaskAndServer(t *testing.T) {
 			w.WriteHeader(http.StatusNotFound)
 		}
 	})
-	code, out, errs := invoke(t, path, "deploy", "dns", "--server-id", "200", "--wait")
+	code, out, errs := invoke(t, path, "deploy", "dns", "--apply", "--server-id", "200", "--wait")
 	if code != 1 || !strings.Contains(out, `"server_name":"BDDS01"`) || !strings.Contains(out, `"task_id":103`) ||
 		!strings.Contains(out, `"wait_unconfirmed":true`) || strings.Contains(errs, "/api/v2/") {
 		t.Fatalf("unexpected wait outcome: exit %d, stdout %s, stderr %s", code, out, errs)
@@ -179,7 +215,7 @@ func TestDeployChecksTaskIdentityOnSubmissionAndWait(t *testing.T) {
 						w.WriteHeader(http.StatusNotFound)
 					}
 				})
-				code, out, _ := invoke(t, path, "deploy", "dns", "--server-id=20", "--wait")
+				code, out, _ := invoke(t, path, "deploy", "dns", "--apply", "--server-id=20", "--wait")
 				var rows []workflow.Deployment
 				if err := json.Unmarshal([]byte(out), &rows); err != nil || len(rows) != 1 || code != 1 {
 					t.Fatalf("exit %d, result %s, parse error %v", code, out, err)
@@ -229,7 +265,7 @@ func TestDeployWaitObservesOtherServersBeforeInterruptedTask(t *testing.T) {
 		}
 	})
 	var out, diagnostic bytes.Buffer
-	code := cli.Run(ctx, []string{"--config", path, "--json", "deploy", "dns", "--server-id", "1,2,3", "--wait"}, &out, &diagnostic)
+	code := cli.Run(ctx, []string{"--config", path, "--json", "deploy", "dns", "--apply", "--server-id", "1,2,3", "--wait"}, &out, &diagnostic)
 	var report struct{ Result []workflow.Deployment }
 	if err := json.Unmarshal(out.Bytes(), &report); err != nil || code != 130 || len(report.Result) != 3 || submissions.Load() != 3 {
 		t.Fatalf("exit %d, submissions %d, report %s, diagnostic %s", code, submissions.Load(), &out, &diagnostic)
@@ -273,7 +309,7 @@ func TestDeployUsesFreeSlotForSixthServer(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
 	var out, diag bytes.Buffer
-	code := cli.Run(ctx, []string{"--config", path, "--json", "deploy", "dns", "--server-id=1,2,3,4,5,6", "--wait"}, &out, &diag)
+	code := cli.Run(ctx, []string{"--config", path, "--json", "deploy", "dns", "--apply", "--server-id=1,2,3,4,5,6", "--wait"}, &out, &diag)
 	var report struct{ Result []workflow.Deployment }
 	if err := json.Unmarshal(out.Bytes(), &report); err != nil || code != 0 || len(report.Result) != 6 {
 		t.Fatalf("exit=%d error=%v report=%s stderr=%s", code, err, &out, &diag)
@@ -310,7 +346,7 @@ func TestDeployRejectsTaskIDSharedByServers(t *testing.T) {
 				}
 				send(t, w, fmt.Sprintf(`{"id":%s,"type":"FullDeployment","state":"COMPLETED"}`, id))
 			})
-			args := []string{"deploy", "dns", "--server-id=1,2,3"}
+			args := []string{"deploy", "dns", "--apply", "--server-id=1,2,3"}
 			want := "QUEUED"
 			if wait {
 				args = append(args, "--wait")

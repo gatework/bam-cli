@@ -13,14 +13,19 @@ import (
 
 // Step binds a planned change to its outcome and optional execution.
 type Step struct {
-	Action     string                             `json:"action"`
-	ViewID     int64                              `json:"view_id,omitempty"`
-	ObjectID   int64                              `json:"object_id,omitempty"`
-	State      string                             `json:"state"`
-	Detail     any                                `json:"detail,omitempty"`
-	WorkflowID int64                              `json:"workflow_id,omitempty"`
-	Result     any                                `json:"result,omitempty"`
-	Apply      func(context.Context) (any, error) `json:"-"`
+	Before       any                                `json:"-"`
+	Destructive  bool                               `json:"destructive,omitempty"`
+	Action       string                             `json:"action"`
+	ZoneID       int64                              `json:"zone_id,omitempty"`
+	ParentZoneID int64                              `json:"parent_zone_id,omitempty"`
+	TargetID     int64                              `json:"target_id,omitempty"`
+	ViewID       int64                              `json:"view_id,omitempty"`
+	ObjectID     int64                              `json:"object_id,omitempty"`
+	State        string                             `json:"state"`
+	Detail       any                                `json:"detail,omitempty"`
+	WorkflowID   int64                              `json:"workflow_id,omitempty"`
+	Result       any                                `json:"result,omitempty"`
+	Apply        func(context.Context) (any, error) `json:"-"`
 }
 
 func workflowID(err error) int64 {

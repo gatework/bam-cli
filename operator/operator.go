@@ -2,6 +2,10 @@
 package operator
 
 import (
+	"context"
+	"slices"
+	"strings"
+
 	domain "github.com/gatework/bam-cli/internal/cli"
 	op "github.com/gatework/netops/operator"
 )
@@ -17,16 +21,35 @@ func Operations() []op.Operation {
 	)
 	root := domain.OperatorCommands()
 	items := op.Catalog(root, domain.RunOperation, linked)
-	for i, item := range items {
-		if item.ID == "bam.change.apply" {
-			item = item.WithManagedRunner(domain.RunOperation)
+	for i := range items {
+		item := &items[i]
+		if item.ID == "bam.dns.record.list" || item.ID == "bam.dns.record.list.refresh" {
+			// The optional owner narrows a zone listing to a single name.
+			fields, _ := item.InputSchema["properties"].(map[string]any)
+			targets, _ := fields["targets"].(map[string]any)
+			targets["maxItems"] = 1
+			item.InputSchema["anyOf"] = []any{
+				map[string]any{"required": []string{"targets"}},
+				map[string]any{"required": []string{"zone"}},
+			}
+		}
+		switch {
+		case item.ID == "bam.change.apply":
+			*item = item.WithManagedRunner(domain.RunOperation)
 			props, _ := item.InputSchema["properties"].(map[string]any)
 			props["reference"] = map[string]any{"type": "string", "pattern": "^[a-f0-9]{64}$", "x-gatework-cli-placeholder": "PLAN_ID"}
 			item.Route = []string{"bam", "change", "--apply", "PLAN_ID", "--confirm", "PLAN_ID", "--no-deploy"}
 			item.Usage = "bam change --apply PLAN_ID --confirm PLAN_ID --no-deploy"
-			items[i] = item
-		} else if item.Effect == "operator_cli" {
-			items[i] = humanInputs(item, root)
+			change := *item
+			item.Invoke = func(ctx context.Context, input map[string]any) (map[string]any, error) {
+				return op.HandoffWithArguments(change, input), ctx.Err()
+			}
+		case item.Effect == "operator_cli":
+			*item = humanInputs(*item, root)
+		case item.Effect == "read" && !strings.HasPrefix(item.ID, "bam.config.") && item.ID != "bam.change.show":
+			// The binding injects --offline during execution. The discoverable
+			// route must also describe the safe command for a human caller.
+			item.Route = slices.Concat(item.Route, []string{"--offline"})
 		}
 	}
 	return managedAccess(items)

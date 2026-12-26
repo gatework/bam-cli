@@ -14,15 +14,21 @@ const (
 	secondPool     = `{"id":66,"type":"IPv4DHCPRange","range":"192.0.2.80-192.0.2.90"}`
 )
 
+func hasPoolPreviewHeader(out string) bool {
+	scope, body, ok := strings.Cut(out, "\n")
+	return ok && strings.HasPrefix(scope, "环境  default · https://") && strings.HasSuffix(scope, " · 配置 1") &&
+		strings.HasPrefix(body, dhcpCIDR+" · DHCP 地址池变更预览\n")
+}
+
 func TestPoolPreviewUpdatesSelectedPoolAndNetworkOptions(t *testing.T) {
 	path, calls := mockDHCPTargets(t, map[string]string{
 		"GET /networks/61/ranges":            resourcePage(dhcpPool, secondPool),
 		"GET /networks/61/deploymentOptions": resourcePage(scopedDNS, previewDNS, previewRouters),
 	}, "")
 	args := []string{"dhcp-pool", "update", dhcpCIDR, "--range-id", "62", "--start", "192.0.2.10",
-		"--end", "192.0.2.23", "--gateway", "192.0.2.252", "--dns", "192.0.2.54,192.0.2.53", "--dry-run"}
+		"--end", "192.0.2.23", "--gateway", "192.0.2.252", "--dns", "192.0.2.54,192.0.2.53", "--deploy"}
 	code, summary, stderr := invokeHuman(t, path, args...)
-	if code != 0 || stderr != "" || !strings.HasPrefix(summary, dhcpCIDR) {
+	if code != 0 || stderr != "" || !hasPoolPreviewHeader(summary) {
 		t.Fatalf("summary exit %d, stdout %q, stderr %q", code, summary, stderr)
 	}
 	for _, s := range []string{
@@ -72,8 +78,8 @@ func TestPoolPreviewShowsValidatedCreationDefaults(t *testing.T) {
 		"GET /networks": resourcePage(),
 		"GET /blocks":   resourcePage(),
 	}, "")
-	code, out, stderr := invokeHuman(t, path, "dhcp-pool", "add", dhcpCIDR, "--dry-run", "--no-deploy")
-	if code != 0 || stderr != "" || !strings.HasPrefix(out, dhcpCIDR) {
+	code, out, stderr := invokeHuman(t, path, "dhcp-pool", "add", dhcpCIDR)
+	if code != 0 || stderr != "" || !hasPoolPreviewHeader(out) {
 		t.Fatalf("exit %d, stdout %q, stderr %q", code, out, stderr)
 	}
 	for _, s := range []string{"新建地址块", "192.0.0.0/16", "新建网段", "默认", "192.0.2.1-192.0.2.200",
@@ -90,7 +96,7 @@ func TestPoolPreviewShowsValidatedCreationDefaults(t *testing.T) {
 func TestPoolPreviewUsesTheRangeAfterGatewayExclusion(t *testing.T) {
 	path, calls := mockDHCPTargets(t, map[string]string{"GET /networks": resourcePage()}, "")
 	code, out, stderr := invokeHuman(t, path, "dhcp-pool", "add", dhcpCIDR,
-		"--gateway", "192.0.2.1", "--dry-run", "--no-deploy", "--detail")
+		"--gateway", "192.0.2.1", "--detail")
 	if code != 0 || stderr != "" || !strings.Contains(out, "192.0.2.2-192.0.2.200（默认）") ||
 		strings.Contains(out, "192.0.2.1（默认）") || !strings.Contains(out, "上级地址块 ID 5") ||
 		strings.Contains(out, "新建地址块") {
@@ -108,14 +114,14 @@ func TestPoolRangeRequiresReadableEffectiveRouters(t *testing.T) {
 			path, calls := mockDHCPTargets(t, map[string]string{
 				"GET /networks/61/deploymentOptions": resourcePage(badRouter),
 			}, "")
-			args := []string{"dhcp-pool", "update", dhcpCIDR, "--start", "192.0.2.10", "--end", "192.0.2.30", "--no-deploy"}
-			for _, flags := range [][]string{{"--dry-run"}, nil} {
+			args := []string{"dhcp-pool", "update", dhcpCIDR, "--start", "192.0.2.10", "--end", "192.0.2.30", "--apply"}
+			for _, flags := range [][]string{{"--deploy"}, nil} {
 				code, out, errs := invokeHuman(t, path, slices.Concat(args, flags)...)
 				if code != 1 || out != "" || !strings.Contains(errs, "网关") || len(writeCalls(calls())) != 0 {
 					t.Fatalf("flags %v, exit %d, requests %v, result %s, stderr %s", flags, code, calls(), out, errs)
 				}
 			}
-			code, out, errs := invokeHuman(t, path, "dhcp-pool", "update", dhcpCIDR, "--dns", "192.0.2.53", "--no-deploy", "--dry-run", "--detail")
+			code, out, errs := invokeHuman(t, path, "dhcp-pool", "update", dhcpCIDR, "--dns", "192.0.2.53", "--detail")
 			if code != 0 || errs != "" || !strings.Contains(out, "BAM 选项值无法识别") || !strings.Contains(out, "192.0.2.53") {
 				t.Fatalf("DNS-only preview exit %d, result %s, stderr %s", code, out, errs)
 			}
@@ -128,7 +134,7 @@ func TestPoolPreviewIdempotentAddFocusesOnMatchingRange(t *testing.T) {
 		"GET /networks/61/ranges": resourcePage(dhcpPool, secondPool),
 	}, "")
 	code, out, stderr := invokeHuman(t, path, "dhcp-pool", "add", dhcpCIDR,
-		"--start", "192.0.2.80", "--end", "192.0.2.90", "--dry-run", "--detail")
+		"--start", "192.0.2.80", "--end", "192.0.2.90", "--deploy", "--detail")
 	if code != 0 || stderr != "" || !strings.Contains(out, "已一致") ||
 		!strings.Contains(out, "地址池 ID 66 范围") || strings.Contains(out, "地址池 ID 62") {
 		t.Fatalf("existing range detail exit %d, stdout %q, stderr %q", code, out, stderr)
@@ -143,14 +149,14 @@ func TestPoolPreviewDistinguishesMissingNetworkOptionAndNoChange(t *testing.T) {
 		"GET /networks/61/deploymentOptions": resourcePage(scopedDNS, previewRouters),
 	}, "")
 	code, summary, stderr := invokeHuman(t, path, "dhcp-pool", "update", dhcpCIDR,
-		"--dns", "192.0.2.53", "--dry-run", "--no-deploy")
+		"--dns", "192.0.2.53")
 	if code != 0 || stderr != "" || !strings.Contains(summary, "网段未单独配置 → 192.0.2.53") ||
 		strings.Contains(summary, "203.0.113.53") || strings.Contains(summary, "192.0.2.254") {
 		t.Fatalf("network DNS override preview exit %d, stdout %q, stderr %q", code, summary, stderr)
 	}
-	args := []string{"dhcp-pool", "update", dhcpCIDR, "--start", "192.0.2.10", "--end", "192.0.2.20", "--dry-run"}
+	args := []string{"dhcp-pool", "update", dhcpCIDR, "--start", "192.0.2.10", "--end", "192.0.2.20", "--deploy"}
 	code, summary, stderr = invokeHuman(t, path, args...)
-	if code != 0 || stderr != "" || !strings.HasPrefix(summary, dhcpCIDR) ||
+	if code != 0 || stderr != "" || !hasPoolPreviewHeader(summary) ||
 		!strings.Contains(summary, "已一致") || strings.Contains(summary, "192.0.2.253") {
 		t.Fatalf("no-change summary exit %d, stdout %q, stderr %q", code, summary, stderr)
 	}

@@ -14,16 +14,16 @@ func TestPoolRoleFailureExplainsHowToPreviewRemainingOptions(t *testing.T) {
 		flags       []string
 		want        string
 	}{
-		{"rejected", poolRolePost, http.StatusForbidden, nil, "--gateway 192.0.2.254 --dns 10.250.101.243 --dry-run"},
+		{"rejected", poolRolePost, http.StatusForbidden, nil, "--gateway 192.0.2.254 --dns 10.250.101.243"},
 		{"awaiting approval", poolRolePost, http.StatusAccepted,
 			[]string{"--gateway", "192.0.2.252", "--dns", "192.0.2.55,192.0.2.53"},
-			"--gateway 192.0.2.252 --dns 192.0.2.55,192.0.2.53 --dry-run"},
+			"--gateway 192.0.2.252 --dns 192.0.2.55,192.0.2.53"},
 		{"unconfirmed", "GET /deploymentRoles/71/interfaces", http.StatusForbidden, nil,
-			"--gateway 192.0.2.254 --dns 10.250.101.243 --dry-run"},
+			"--gateway 192.0.2.254 --dns 10.250.101.243"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path, calls := mockPoolRoleWrites(t, false, tc.route, tc.status)
-			args := slices.Concat([]string{"dhcp-pool", "add", dhcpCIDR, "--server", "dhcp-a"}, tc.flags)
+			args := slices.Concat([]string{"dhcp-pool", "add", dhcpCIDR, "--server", "dhcp-a", "--apply", "--deploy"}, tc.flags)
 			code, out, errs := invokeHuman(t, path, args...)
 			if code != 1 || !strings.Contains(out, tc.want) || !strings.Contains(out, "审批") ||
 				!slices.Equal(writeCalls(calls()), []string{"POST /blocks/5/networks", poolRolePost}) {

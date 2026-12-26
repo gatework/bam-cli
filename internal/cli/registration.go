@@ -3,46 +3,56 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 
+	"github.com/gatework/bam-cli/registration"
 	"github.com/gatework/bam/ipam"
 	ncli "github.com/gatework/netops/cli"
-	"github.com/gatework/netops/store/environment"
 	"github.com/gatework/netops/term"
-
-	"github.com/gatework/bam-cli/registration"
 )
 
+type addressTarget struct {
+	ip  netip.Addr
+	mac ipam.MAC
+}
+
+func (target addressTarget) subject() string {
+	if target.ip.IsValid() {
+		return target.ip.String()
+	}
+	return canonicalMAC(target.mac)
+}
+
+func canonicalMAC(mac ipam.MAC) string {
+	return strings.ToLower(strings.ReplaceAll(mac.String(), "-", ":"))
+}
+
 func (o *options) registeredAddress(cmd *cobra.Command, args []string) error {
-	var subject string
-	if a, err := ipv4(args[0]); err == nil {
-		subject = a.String()
-	} else {
-		mac, e := parseMAC(args[0])
-		if e != nil {
+	var target addressTarget
+	var err error
+	if target.ip, err = ipv4(args[0]); err != nil {
+		target.mac, err = parseMAC(args[0])
+		if err != nil {
 			return ncli.WithIssue(invalid("请输入有效的 IPv4 或 MAC 地址"), "target", "invalid_value")
 		}
-		subject = strings.ToLower(strings.ReplaceAll(mac.String(), "-", ":"))
 	}
-	root, name, err := queryDatabase(cmd)
+	path, name, err := o.queryDatabase(cmd)
 	if err != nil {
 		return err
 	}
-	path, err := environment.Path(root, name)
-	if err != nil {
-		return err
+	if !o.offline {
+		return o.refreshAddress(cmd, target, path, name)
 	}
-	live, _ := cmd.Flags().GetBool("live")
-	if live {
-		return o.refreshAddress(cmd, subject, path, name)
-	}
-	lookups, err := registration.Read(cmd.Context(), path, subject)
+	subject := target.subject()
+	reader := registration.Reader{Path: path, Environment: name}
+	lookups, err := reader.Read(cmd.Context(), subject)
 	if errors.Is(err, registration.ErrNoEvidence) && o.json {
-		action, e := refreshAction(cmd, []string{subject}, name, "bam.ip.refresh")
+		action, e := refreshAction(cmd, []string{subject}, name, addressRoute())
 		if e != nil {
 			return e
 		}
@@ -73,54 +83,64 @@ func (o *options) registeredAddress(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-func (o *options) refreshAddress(cmd *cobra.Command, subject, path, environment string) error {
-	var captured any
-	c := *o
-	c.capture = func(v any) { captured = v }
-	l := registration.Lookup{Subject: subject, Addresses: []registration.Address{}}
-	err := o.operation(func(cmd *cobra.Command, args []string, api *session) error {
-		server, e := url.Parse(api.settings.BAM.URL)
-		if e != nil {
-			return invalid("BAM 服务地址无效")
-		}
-		l.Server = server.Scheme + "://" + server.Host
-		l.ConfigurationID = api.settings.BAM.ConfigurationID
-		if _, e = ipv4(subject); e == nil {
-			return c.getIPAddress(cmd, args, api)
-		}
-		return c.getMACAddresses(cmd, api, subject)
-	})(cmd, []string{subject})
+func (o *options) refreshAddress(cmd *cobra.Command, target addressTarget, path, environment string) error {
+	settings, _, err := load(cmd, o)
 	if err != nil {
 		return err
 	}
+	server, err := url.Parse(settings.BAM.URL)
+	if err != nil {
+		return invalid("BAM 服务地址无效")
+	}
+	lookup := registration.Lookup{
+		Server:          server.Scheme + "://" + server.Host,
+		Subject:         target.subject(),
+		ConfigurationID: settings.BAM.ConfigurationID,
+		Addresses:       []registration.Address{},
+	}
+	ctx := cmd.Context()
+	var current addressLookup
 	var addresses []ipam.Address
-	var lookupMAC string
-	switch data := captured.(type) {
-	case addressLookup:
-		l.Network = data.Network.Range
-		if data.Address != nil {
-			addresses = []ipam.Address{*data.Address}
+	err = withSession(cmd, settings, func(api *session) error {
+		if target.ip.IsValid() {
+			var e error
+			current, e = api.lookupAddress(ctx, target.ip)
+			if e != nil {
+				return e
+			}
+			lookup.Network = current.Network.Range
+			if current.Address != nil {
+				addresses = []ipam.Address{*current.Address}
+			}
+			return nil
 		}
-	case []ipam.Address:
-		addresses = data
-		lookupMAC = subject
-	default:
-		return errors.New("BAM 地址登记响应无效")
+		var e error
+		addresses, e = api.addressesForMAC(ctx, target.mac)
+		return e
+	})
+	if err != nil {
+		return err
 	}
 	for _, a := range addresses {
-		mac := lookupMAC
-		if a.MACAddress != nil {
-			mac = strings.ToLower(strings.ReplaceAll(a.MACAddress.Address.String(), "-", ":"))
+		mac := canonicalMAC(target.mac)
+		if a.MACAddress != nil && a.MACAddress.Address.IsValid() {
+			mac = canonicalMAC(a.MACAddress.Address)
 		}
-		l.Addresses = append(l.Addresses, registration.Address{Address: a.Address.String(), MAC: mac, Name: a.Name, State: string(a.State)})
+		lookup.Addresses = append(lookup.Addresses, registration.Address{
+			Address: a.Address.String(), MAC: mac, Name: a.Name, State: string(a.State),
+		})
 	}
-	l.ObservedAt = time.Now().UTC()
-	l, err = registration.Save(cmd.Context(), path, environment, l)
+	lookup.ObservedAt = time.Now().UTC()
+	lookup, err = registration.Save(ctx, path, environment, lookup)
 	if err != nil {
 		return err
 	}
 	if o.json {
-		return ncli.WriteCommandResult(cmd, []registration.Lookup{l}, map[string]string{"source": "collected"})
+		return ncli.WriteCommandResult(cmd, []registration.Lookup{lookup}, map[string]string{"source": "collected"})
 	}
-	return emit(cmd, o, captured)
+	if target.ip.IsValid() {
+		current.Detail = o.detail
+		return writeAddressLookup(cmd.OutOrStdout(), current)
+	}
+	return writeAddresses(cmd.OutOrStdout(), addresses)
 }

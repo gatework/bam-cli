@@ -37,7 +37,7 @@ func (r recordSet) planAlias(ctx context.Context, api *session, o *options, zone
 		return append(steps, step{Action: "create_record", Detail: detail, Apply: func(ctx context.Context) (any, error) {
 			spec := detail
 			spec.LinkedRecord = *target
-			return createDNSRecord(ctx, api.client, o, zone, name, spec)
+			return api.createDNSRecord(ctx, o, zone, name, spec)
 		}}), nil
 	}
 	linked, ok := old.Details.(*dns.AliasDetails)
@@ -51,7 +51,7 @@ func (r recordSet) planAlias(ctx context.Context, api *session, o *options, zone
 	if sameTarget && !changeTTL.TTL.IsSet() {
 		return nil, nil
 	}
-	return append(steps, step{Action: "update_record", ObjectID: old.ID, Detail: r.cname, Apply: func(ctx context.Context) (any, error) {
+	return append(steps, step{Action: "update_record", TargetID: target.ID, ObjectID: old.ID, Detail: r.cname, Destructive: !sameTarget, Before: *old, Apply: func(ctx context.Context) (any, error) {
 		changes := dns.AliasChanges{MetadataChanges: changeTTL}
 		if !sameTarget {
 			changes.LinkedRecord = bam.Set(*target)
@@ -62,7 +62,7 @@ func (r recordSet) planAlias(ctx context.Context, api *session, o *options, zone
 
 func (r recordSet) aliasTarget(ctx context.Context, api *session, o *options, view int64) (*dns.RecordTarget, []step, error) {
 	client := dns.New(api.client)
-	zone, err := containingZone(ctx, api.client, view, r.cname)
+	zone, err := api.containingZone(ctx, view, r.cname)
 	if err != nil && !errors.Is(err, bam.ErrNotFound) {
 		return nil, nil, err
 	}
@@ -104,9 +104,8 @@ func (r recordSet) aliasTarget(ctx context.Context, api *session, o *options, vi
 	}
 	target := dns.ExternalTarget(r.cname)
 	spec := dns.ExternalHostRecordSpec{Name: r.cname}
-	steps := []step{{Action: "create_external_host", Detail: spec, Apply: func(ctx context.Context) (any, error) {
-		row, err := client.Records(external.ID).Create(ctx, spec, o.writeOptions()...)
-		row, err = verifyCreatedRecord(row, r.cname, err)
+	steps := []step{{Action: "create_external_host", ZoneID: external.ID, Detail: spec, Apply: func(ctx context.Context) (any, error) {
+		row, err := api.createDNSRecord(ctx, o, external, r.cname, spec)
 		if err == nil {
 			target = dns.RecordTarget{ID: row.ID, Type: dns.External}
 		}

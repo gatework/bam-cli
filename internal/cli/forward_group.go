@@ -21,12 +21,17 @@ type forwardItem struct {
 
 func (item *forwardItem) prepare(cmd *cobra.Command, o *options, api *session, p preset) error {
 	opts := *o
-	opts.dryRun = true
-	opts.capture = func(v any) { item.plan, _ = v.(changeResult) }
+	opts.apply = false
+	opts.task = &item.row
+	opts.deferDeployment = true
 	p.replace = item.task.Force
 	item.session = api
 	o.forwardOutput.metadata = api.forward
-	return p.set(cmd, &opts, api, item.task.Name)
+	if err := p.set(cmd, &opts, api, item.task.Name); err != nil {
+		return err
+	}
+	item.plan, _ = item.row.Result.(changeResult)
+	return nil
 }
 
 func runForwardGroup(cmd *cobra.Command, o *options, c *commandSession, p preset, tasks []domainTask) error {
@@ -50,14 +55,22 @@ func runForwardGroup(cmd *cobra.Command, o *options, c *commandSession, p preset
 			item.done = true
 			item.row.State = taskState(nil, err)
 			item.row.Error = displayError(err)
-		} else if o.dryRun {
+		} else if !o.apply {
 			item.done = true
 			item.row.State = item.plan.State
 			item.row.Result = item.plan
 		}
 	}
+	review, blocked := forwardPreview(items)
+	if blocked {
+		return o.emitBatchResults(cmd, review, nil)
+	}
+	digest, err := o.reviewBatch(cmd, tasks, review)
+	if err != nil {
+		return err
+	}
 	linkForwardParents(items)
-	if o.dryRun {
+	if !o.apply {
 		markRebuiltParents(items)
 	}
 	for wave := forwardWave(items); len(wave) > 0 && ctx.Err() == nil; wave = forwardWave(items) {
@@ -76,12 +89,30 @@ func runForwardGroup(cmd *cobra.Command, o *options, c *commandSession, p preset
 	rows := make([]domainTaskResult, len(items))
 	for i, item := range items {
 		rows[i] = item.row
-		if item.task.CNAMEGroup && (item.row.Error != "" || item.row.State == "not_started") {
+		rows[i].PlanDigest = digest
+		if item.row.Error != "" || item.row.State == "not_started" {
 			phase.blocked = true
 		}
 	}
 	phase.finish(cmd, o, c, rows, false)
-	return o.emitBatchResults(cmd, rows, ctx.Err())
+	if err := o.emitBatchResults(cmd, rows, ctx.Err()); err != nil {
+		return err
+	}
+	return o.batchPreviewHint(cmd, rows, digest)
+}
+
+func forwardPreview(items []forwardItem) ([]domainTaskResult, bool) {
+	rows := make([]domainTaskResult, len(items))
+	blocked := false
+	for i, item := range items {
+		rows[i] = item.row
+		if item.row.Error != "" {
+			blocked = true
+			continue
+		}
+		rows[i].State = item.plan.State
+	}
+	return rows, blocked
 }
 
 // Link to the closest ancestor in this batch. Unlisted DNS labels can be skipped.
@@ -196,7 +227,16 @@ func (item *forwardItem) refresh(cmd *cobra.Command, o *options, api *session, p
 		}
 	}
 	if item.parent != nil || item.session != api {
-		return item.prepare(cmd, o, api, p)
+		prior := item.plan
+		if err := item.prepare(cmd, o, api, p); err != nil {
+			return err
+		}
+		if item.parent == nil && item.plan.fingerprint != prior.fingerprint {
+			return errPlanChanged
+		}
+		if item.plan.PlanDigest != "" && item.plan.PlanDigest != prior.PlanDigest {
+			return fmt.Errorf("区域 %s 的删除范围已变化，请重新预览", item.task.Name)
+		}
 	}
 	return nil
 }

@@ -3,17 +3,17 @@ module github.com/gatework/bam-cli
 go 1.26.0
 
 require (
-	github.com/gatework/bam v0.5.0
+	github.com/gatework/bam v0.6.0
 	github.com/gatework/expect v0.7.0
-	github.com/gatework/net-connector v0.21.0
-	github.com/gatework/netops v0.24.0
+	github.com/gatework/net-connector v0.22.0
+	github.com/gatework/netops v0.25.0
 	github.com/gliderlabs/ssh v0.3.8
 	github.com/miekg/dns v1.1.73
 	github.com/muesli/cancelreader v0.2.2
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.1.0
 	go.yaml.in/yaml/v3 v3.0.6
-	golang.org/x/crypto v0.59.0
+	golang.org/x/crypto v0.60.0
 	golang.org/x/term v0.48.0
 )
 
@@ -43,7 +43,7 @@ require (
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
 	github.com/skeema/knownhosts v1.3.3 // indirect
 	go4.org/netipx v0.0.0-20260823151212-3075585bcbeb // indirect
-	golang.org/x/net v0.63.0 // indirect
+	golang.org/x/net v0.64.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/text v0.44.0 // indirect

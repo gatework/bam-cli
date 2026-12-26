@@ -48,7 +48,7 @@ func reservations(o *options) *cobra.Command {
 }
 
 func ipAssignCommand(o *options) *cobra.Command {
-	cmd := &cobra.Command{Use: "ip-assign <IP地址> [MAC]", Short: "固化地址绑定，默认使用当前 MAC"}
+	cmd := &cobra.Command{Use: "ip-assign <IP地址> [MAC]", Short: "固定 IPv4 绑定，默认使用当前 MAC"}
 	cmd.Args = func(_ *cobra.Command, args []string) error {
 		if len(args) < 1 || len(args) > 2 {
 			return invalid("请指定 IPv4 地址，可在其后指定 MAC 地址")
@@ -70,8 +70,8 @@ func ipAssignCommand(o *options) *cobra.Command {
 	})
 	cmd.Flags().BoolVar(&o.detail, "detail", false, "已有绑定时显示网段利用率和租约详情")
 	cmd.Example = helpExamples(
-		helpExample{"bam ip-assign 192.0.2.20", "固化当前 MAC"},
-		helpExample{"bam ip-assign 192.0.2.21 02:00:00:00:00:21", "为指定 MAC 绑定地址"},
+		helpExample{"bam ip-assign 192.0.2.20", "预览固化当前 MAC"},
+		helpExample{"bam ip-assign 192.0.2.21 02:00:00:00:00:21", "预览指定 MAC 的绑定"},
 	)
 	o.writeFlags(cmd)
 	return cmd
@@ -144,7 +144,7 @@ func (o *options) existingReservation(cmd *cobra.Command, api *session, item ipa
 	case "get":
 		return emit(cmd, o, item)
 	case "delete":
-		return o.applyDHCP(cmd, api, scope, deleteStep("delete_reservation", item.ID, func(ctx context.Context) error {
+		return o.applyDHCP(cmd, api, scope, deleteStep("delete_reservation", item.ID, item, func(ctx context.Context) error {
 			return api.deleteReservation(ctx, scope.id, item, o.writeOptions()...)
 		}))
 	default:
@@ -197,7 +197,7 @@ func (o *options) addReservation(cmd *cobra.Command, api *session, network ipam.
 			return o.planFixedBinding(cmd, api, networkScope(network), current, changed(cmd, "name", input.name))
 		}
 		if current.State != ipam.StateUnassigned && current.State != ipam.StateDHCPFree {
-			return errors.New("地址已分配。固化当前 MAC 时请省略 ip-assign 的 MAC 参数")
+			return errors.New("地址已分配。固化当前 MAC 请用 bam ip-assign <IPv4>")
 		}
 	}
 	spec := dhcp.ReservationSpec{Name: input.name, Address: ip, MAC: ipam.MACReference{Address: mac}}

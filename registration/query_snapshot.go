@@ -1,7 +1,6 @@
 package registration
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"database/sql"
@@ -9,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"net/netip"
 	"net/url"
 	"regexp"
 	"strings"
@@ -34,99 +32,9 @@ type QuerySnapshot struct {
 }
 
 // ErrNoSnapshot means the selected BAM query has no successful saved observation.
-var ErrNoSnapshot = errors.New("尚未采集此查询，请加 --live 读取 BAM 并保存")
+var ErrNoSnapshot = errors.New("尚未采集此查询，请去掉 --offline 读取 BAM 并保存")
 var fingerprint = regexp.MustCompile(`^[0-9a-f]{64}$`)
 var operation = regexp.MustCompile(`^bam([.][a-z][a-z0-9-]*)+$`)
-var label = regexp.MustCompile(`^[[:alnum:]_*][[:alnum:]._:/ *+-]{0,252}$`)
-
-// PublicQueryResult projects supported resource properties. Opaque TXT data, notes,
-// HTTP links, token-bearing record types and unrecognized attributes are omitted.
-func PublicQueryResult(v any) (json.RawMessage, error) {
-	raw, err := json.Marshal(v)
-	if err != nil {
-		return nil, fmt.Errorf("bam: encode query: %w", err)
-	}
-	var doc any
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-	if err = dec.Decode(&doc); err != nil {
-		return nil, fmt.Errorf("bam: decode query: %w", err)
-	}
-	data, err := json.Marshal(projectValue(doc, "", ""))
-	if err != nil {
-		return nil, fmt.Errorf("bam: encode snapshot: %w", err)
-	}
-	return data, nil
-}
-
-func projectValue(v any, field, rr string) any {
-	switch val := v.(type) {
-	case []any:
-		out := make([]any, 0, len(val))
-		for _, child := range val {
-			if item := projectValue(child, field, rr); item != nil {
-				out = append(out, item)
-			}
-		}
-		return out
-	case map[string]any:
-		out := map[string]any{}
-		for _, name := range []string{"recordType", "record_type", "type"} {
-			if typ, ok := val[name].(string); ok && typ != "" {
-				rr = strings.ToUpper(typ)
-				break
-			}
-		}
-		for k, item := range val {
-			key := strings.ToLower(strings.ReplaceAll(k, "_", ""))
-			if publicField(key) {
-				if value := projectValue(item, key, rr); value != nil {
-					out[k] = value
-				}
-			}
-		}
-		return out
-	case string:
-		return publicString(val, field, rr)
-	case json.Number, bool:
-		return val
-	}
-	return nil
-}
-
-func publicString(val, field, rr string) any {
-	if field == "rdata" || field == "data" || field == "value" || field == "values" {
-		switch rr {
-		case "A", "AAAA", "HOSTRECORD", "HOST":
-			if ip, err := netip.ParseAddr(val); err == nil {
-				return ip.String()
-			}
-			return nil
-		case "CNAME", "NS", "PTR", "ALIASRECORD":
-		default:
-			return nil
-		}
-	}
-	if ip, err := netip.ParseAddr(val); err == nil {
-		return ip.String()
-	}
-	if prefix, err := netip.ParsePrefix(val); err == nil {
-		return prefix.String()
-	}
-	if label.MatchString(val) {
-		return val
-	}
-	return nil
-}
-
-func publicField(key string) bool {
-	switch key {
-	case "id", "name", "type", "state", "status", "address", "addresses", "mac", "macaddress", "range", "ranges", "start", "end", "startaddress", "endaddress", "gateway", "network", "networkcidr", "configuration", "configurationid", "resource", "records", "details", "forwarders", "absolutename", "fqdn", "recordtype", "rdata", "data", "value", "values", "ttl", "zone", "zoneid", "view", "viewid", "viewname", "viewgroup", "enabled", "servers", "serverid", "members", "interfaces", "interfaceid", "managementip", "serviceips", "publishedips", "deploymentstatus", "options", "optiontype", "assigned", "unassigned", "usage", "total", "count", "taskid", "configurationtype", "priority", "roles", "role", "roletype", "profile", "kind", "source", "forwardingoptions", "disableforchildzones", "zonedeploymentdisabled", "readonly", "optionid", "clientmatches", "entries", "parent", "interfaceref", "deploymentenabled", "primary", "secondaries":
-		return true
-	default:
-		return false
-	}
-}
 
 const queryView = "v1_bam_query_snapshots"
 const querySchema = `CREATE TABLE IF NOT EXISTS bam_query_snapshots(snapshot_id TEXT PRIMARY KEY, server TEXT NOT NULL, configuration_id INTEGER NOT NULL, view_sha256 TEXT NOT NULL, operation TEXT NOT NULL, query_sha256 TEXT NOT NULL, observed_at TEXT NOT NULL, result_json TEXT NOT NULL);
@@ -177,8 +85,13 @@ func SaveQuery(ctx context.Context, path, name string, q QueryScope, value any) 
 
 // ReadQuery returns the newest completed response within the same view and query.
 func ReadQuery(ctx context.Context, path string, q QueryScope) (QuerySnapshot, error) {
+	return Reader{Path: path}.ReadQuery(ctx, q)
+}
+
+// ReadQuery checks the database identity before selecting a snapshot by scope.
+func (r Reader) ReadQuery(ctx context.Context, q QueryScope) (QuerySnapshot, error) {
 	var shot QuerySnapshot
-	err := environment.Read(ctx, path, func(db *sql.DB) error {
+	err := r.read(ctx, func(db *sql.DB) error {
 		var exists bool
 		if err := db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name=?)", queryView).Scan(&exists); err != nil {
 			return fmt.Errorf("bam: inspect saved queries: %w", err)
@@ -192,14 +105,18 @@ func ReadQuery(ctx context.Context, path string, q QueryScope) (QuerySnapshot, e
 			return fmt.Errorf("bam: saved query: %w", err)
 		}
 		shot.At, err = time.Parse(time.RFC3339Nano, at)
-		shot.Data = json.RawMessage(data)
 		if err != nil {
 			return fmt.Errorf("bam: query timestamp: %w", err)
 		}
-		return nil
+		// Older snapshots may have used a broader list of public fields.
+		shot.Data, err = PublicQueryResult(json.RawMessage(data))
+		return err
 	})
 	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, sql.ErrNoRows) {
-		return shot, ErrNoSnapshot
+		return QuerySnapshot{}, ErrNoSnapshot
 	}
-	return shot, err
+	if err != nil {
+		return QuerySnapshot{}, err
+	}
+	return shot, nil
 }

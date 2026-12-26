@@ -63,7 +63,7 @@ func TestSessionRequiresRndcExitStatus(t *testing.T) {
 			if session == nil {
 				t.Fatal(reason)
 			}
-			result := runSession(ctx, Request{Host: "cache.example.test", Name: "app.example.test", DryRun: tc.dry}, session)
+			result := runSession(ctx, Request{Host: "cache.example.test", Name: "app.example.test", Apply: !tc.dry}, session)
 			_ = session.Close()
 			count := <-done
 			if result.State != tc.want {
@@ -95,7 +95,7 @@ func TestSessionHonorsHostDeadline(t *testing.T) {
 		}()
 		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 		defer cancel()
-		result := runSession(ctx, Request{Host: "cache.example.test", Name: "app.example.test", DryRun: true}, session)
+		result := runSession(ctx, Request{Host: "cache.example.test", Name: "app.example.test", Apply: false}, session)
 		if result.State != "planned" {
 			t.Fatalf("31-second HA check inside the one-minute host deadline returned %+v", result)
 		}
@@ -104,7 +104,7 @@ func TestSessionHonorsHostDeadline(t *testing.T) {
 
 func TestWorkerResultKeepsConfirmedReceipt(t *testing.T) {
 	t.Parallel()
-	request := Request{Host: "cache.example.test"}
+	request := Request{Host: "cache.example.test", Apply: true}
 	for _, tc := range []struct {
 		output string
 		want   string

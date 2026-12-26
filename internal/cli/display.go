@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"strings"
 
 	"github.com/gatework/bam-cli/internal/workflow"
@@ -49,8 +50,6 @@ func displayError(err error) string {
 		return fmt.Sprintf("部署任务 %d %s", cause.Task.ID, deploymentState(string(cause.Task.State)))
 	case *deployment.StateError:
 		return fmt.Sprintf("部署任务 %d 返回了未知状态", cause.Task.ID)
-	case *tls.CertificateVerificationError:
-		return "BAM HTTPS 证书校验失败，请核对 CA 和访问地址"
 	case *fs.PathError:
 		return displayError(cause.Err)
 	case interface{ Unwrap() []error }:
@@ -92,9 +91,16 @@ func commonErrorText(err error) (string, bool) {
 		return "文件不存在", true
 	case errors.Is(err, fs.ErrPermission):
 		return "权限不足", true
-	default:
-		return "", false
 	}
+	// Older BAM clients include the request URL in the transport error.
+	// Keep useful TLS diagnostics without repeating filters in the query.
+	if _, ok := errors.AsType[*tls.CertificateVerificationError](err); ok {
+		return "BAM HTTPS 证书校验失败，请核对 CA 和访问地址", true
+	}
+	if _, ok := errors.AsType[*url.Error](err); ok {
+		return "BAM 网络请求失败", true
+	}
+	return "", false
 }
 
 func apiErrorText(err *bam.APIError) string {

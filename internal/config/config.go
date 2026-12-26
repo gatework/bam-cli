@@ -17,24 +17,24 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/gatework/netops/bootstrap"
-	"github.com/gatework/netops/secret"
 )
 
 // Settings groups the public operational configuration.
 type Settings struct {
-	BAM  BAM  `yaml:"bam" json:"bam"`
-	DNS  DNS  `yaml:"dns" json:"dns"`
-	IPAM IPAM `yaml:"ipam" json:"ipam"`
-	SSH  SSH  `yaml:"ssh" json:"ssh"`
+	Environment string `yaml:"environment,omitempty" json:"environment"`
+	DHCP        DHCP   `yaml:"dhcp" json:"dhcp"`
+	BAM         BAM    `yaml:"bam" json:"bam"`
+	DNS         DNS    `yaml:"dns" json:"dns"`
+	IPAM        IPAM   `yaml:"ipam" json:"ipam"`
+	SSH         SSH    `yaml:"ssh" json:"ssh"`
 }
 
 // BAM defines the address manager endpoint and configuration scope.
 type BAM struct {
-	Password        yamlPassword `yaml:"password,omitempty" json:"-"`
-	URL             string       `yaml:"url" json:"url"`
-	ConfigurationID int64        `yaml:"configuration_id" json:"configuration_id"`
-	Username        string       `yaml:"username" json:"username"`
-	CAFile          string       `yaml:"ca_file" json:"ca_file,omitempty"`
+	URL             string `yaml:"url" json:"url"`
+	ConfigurationID int64  `yaml:"configuration_id" json:"configuration_id"`
+	Username        string `yaml:"username" json:"username"`
+	CAFile          string `yaml:"ca_file" json:"ca_file,omitempty"`
 }
 
 // DNS describes the views and roles used by the DNS workflows.
@@ -60,7 +60,6 @@ type IPAM struct {
 
 // SSH configures access to the cache nodes.
 type SSH struct {
-	Password        yamlPassword      `yaml:"password,omitempty" json:"-"`
 	ProxyHosts      []string          `yaml:"proxy_hosts,omitempty" json:"proxy_hosts,omitempty"`
 	ProxyKnownHosts string            `yaml:"-" json:"proxy_known_hosts,omitempty"`
 	HostNames       map[string]string `yaml:"host_names,omitempty" json:"host_names,omitempty"`
@@ -71,22 +70,32 @@ type SSH struct {
 	HostTimeout     time.Duration     `yaml:"host_timeout" json:"host_timeout"`
 }
 
-type yamlPassword struct{ secret.Secret }
-
-// UnmarshalText wraps the configured value in a redacting credential type.
-func (p *yamlPassword) UnmarshalText(value []byte) error {
-	p.Secret = secret.New(string(value))
-	return nil
+// DHCP supplies site-specific defaults only when provisioning a new network.
+type DHCP struct {
+	DefaultDNS []string `yaml:"default_dns,omitempty" json:"default_dns,omitempty"`
 }
 
 // Load resolves the configuration path and validates its public fields.
 func Load(ctx context.Context, path string) (Settings, string, error) {
+	return LoadEnvironment(ctx, path, "default")
+}
+
+// LoadEnvironment never falls back from a named environment to the default server.
+func LoadEnvironment(ctx context.Context, path, name string) (Settings, string, error) {
 	home, _ := os.UserHomeDir()
+	layout := bootstrap.Env{App: "bam", Home: home, Environ: bootstrap.Environ(os.Environ())}
+	if name == "" || !filepath.IsLocal(name) || filepath.Base(name) != name || name == "." {
+		return Settings{}, "", errors.New("环境名无效")
+	}
+	expected := layout.ConfigPath()
+	if name != "default" {
+		expected = filepath.Join(layout.ConfigDir(), "environments", name, "bam.yml")
+	}
 	if path == "" {
 		path = os.Getenv("BAM_CONFIG")
 	}
 	if path == "" {
-		path = (bootstrap.Env{App: "bam", Home: home, Environ: bootstrap.Environ(os.Environ())}).ConfigPath()
+		path = expected
 	}
 	path = bootstrap.ResolvePath(path, ".", home)
 	var settings Settings
@@ -97,6 +106,15 @@ func Load(ctx context.Context, path string) (Settings, string, error) {
 	settings, err = decode(body)
 	if err != nil {
 		return settings, path, err
+	}
+	if settings.Environment == "" {
+		settings.Environment = "default"
+		if filepath.Clean(path) == filepath.Clean(expected) {
+			settings.Environment = name
+		}
+	}
+	if settings.Environment != name {
+		return Settings{}, path, errors.New("配置与所选环境不符，请核对 environment 或使用对应环境的 bam.yml")
 	}
 	base := filepath.Dir(path)
 	settings.BAM.CAFile = bootstrap.ResolvePath(settings.BAM.CAFile, base, home)
@@ -174,11 +192,16 @@ func decode(body []byte) (Settings, error) {
 }
 
 func (s Settings) validate() error {
+	for _, raw := range s.DHCP.DefaultDNS {
+		if ip, err := netip.ParseAddr(raw); err != nil || !ip.Is4() || ip.IsUnspecified() || ip.IsMulticast() {
+			return errors.New("dhcp.default_dns 需要有效的 IPv4 服务器地址")
+		}
+	}
 	if s.BAM.URL != "" {
 		u, err := url.Parse(s.BAM.URL)
-		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" || u.User != nil || u.ForceQuery || u.RawQuery != "" || u.Fragment != "" ||
+		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.ForceQuery || u.RawQuery != "" || u.Fragment != "" ||
 			!slices.Contains([]string{"", "/", "/api/v2", "/api/v2/"}, u.Path) {
-			return errors.New("bam.url 必须是 HTTP 或 HTTPS 服务地址，可包含 /api/v2")
+			return errors.New("bam.url 必须是 HTTPS 服务地址，可包含 /api/v2")
 		}
 	}
 	if s.BAM.ConfigurationID < 0 || s.DNS.DefaultView < 0 || s.DNS.ResponsePolicyID < 0 || s.SSH.HostTimeout <= 0 {

@@ -108,14 +108,9 @@ func (e objectEdit) inspect(ctx context.Context, api *session, profile *bootstra
 	if err != nil {
 		return p, err
 	}
-	var etag string
-	read := context.WithValue(ctx, stagedTagKey{}, &etag)
-	doc, err := bam.NewCollection[bam.Document](api.client, coll).Document(read, e.ID)
+	doc, etag, err := bam.NewCollection[bam.Document](api.client, coll).DocumentWithETag(ctx, e.ID)
 	if err != nil {
 		return p, err
-	}
-	if !strongTag(etag) {
-		return p, errors.New("bam: server did not provide a strong object version")
 	}
 	p.Version = etag
 	var obj struct {
@@ -159,7 +154,7 @@ func (p *stagedPlan) inspectDNS(ctx context.Context, api *session, doc bam.Docum
 	if err := api.verifyView(ctx, e.View); err != nil {
 		return err
 	}
-	zone, err := lookupZone(ctx, api.client, e.View, e.Scope)
+	zone, err := api.lookupZone(ctx, e.View, e.Scope)
 	if err != nil {
 		return err
 	}

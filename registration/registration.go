@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"slices"
 	"time"
 
 	"github.com/gatework/netops/evidence"
@@ -15,7 +16,7 @@ import (
 )
 
 // ErrNoEvidence means this environment has no completed lookup of the subject.
-var ErrNoEvidence = errors.New("缺少地址登记资料，请运行 bam ip <地址或MAC> --live")
+var ErrNoEvidence = errors.New("缺少地址登记资料，请运行 bam ip <地址或MAC> 联机采集")
 
 // Address describes one validated allocation in a BAM configuration.
 type Address struct {
@@ -44,8 +45,9 @@ CREATE VIEW IF NOT EXISTS v1_bam_registrations AS SELECT l.lookup_id,l.subject,l
 
 // Save publishes a lookup and every allocation in a single transaction.
 func Save(ctx context.Context, path, name string, l Lookup) (Lookup, error) {
-	if l.Subject == "" || !validServer(l.Server) || l.ConfigurationID <= 0 || l.ObservedAt.IsZero() {
-		return Lookup{}, errors.New("bam: incomplete observation identity")
+	l.Addresses = slices.Clone(l.Addresses)
+	if err := l.validateAndRedact(); err != nil {
+		return Lookup{}, err
 	}
 	db, err := environment.OpenWriter(ctx, path, name)
 	if err != nil {
@@ -78,8 +80,13 @@ func Save(ctx context.Context, path, name string, l Lookup) (Lookup, error) {
 // Read returns the latest exact-subject lookup for each server and configuration.
 // It also works on the public analytical export of an environment.
 func Read(ctx context.Context, path, subject string) ([]Lookup, error) {
+	return Reader{Path: path}.Read(ctx, subject)
+}
+
+// Read returns the latest registrations for the subject in this reader's environment.
+func (r Reader) Read(ctx context.Context, subject string) ([]Lookup, error) {
 	var lookups []Lookup
-	err := environment.Read(ctx, path, func(db *sql.DB) error {
+	err := r.read(ctx, func(db *sql.DB) error {
 		var err error
 		lookups, err = Query(ctx, db, subject)
 		return err
@@ -133,6 +140,11 @@ func Query(ctx context.Context, db *sql.DB, subject string) ([]Lookup, error) {
 	}
 	if len(lookups) == 0 {
 		return nil, ErrNoEvidence
+	}
+	for i := range lookups {
+		if err := lookups[i].validateAndRedact(); err != nil {
+			return nil, err
+		}
 	}
 	return lookups, nil
 }

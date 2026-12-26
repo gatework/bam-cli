@@ -29,18 +29,18 @@ func matchRecords(items []dns.Record, owner string) []recordRow {
 
 func (o *options) listRecords(cmd *cobra.Command, api *session, zone dns.Zone, items []dns.Record, owner string) error {
 	rows := matchRecords(items, owner)
-	if !o.json && o.observe != nil {
-		o.observe(rows)
-	}
 	if owner != "" {
 		result, err := api.readDomain(cmd.Context(), zone, owner, rows)
 		if o.json {
 			return errors.Join(emit(cmd, o, rows), err)
 		}
-		return errors.Join(o.writeDomainReport(cmd, result), err)
+		return errors.Join(o.observation.record(rows), o.writeDomainReport(cmd, result), err)
 	}
 	if o.json {
 		return emit(cmd, o, rows)
+	}
+	if err := o.observation.record(rows); err != nil {
+		return err
 	}
 	var report strings.Builder
 	fmt.Fprintf(&report, "DNS 区域  %s（视图 %d）\n", consoleText(zone.AbsoluteName), zone.View.ID)

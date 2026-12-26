@@ -29,19 +29,15 @@ func (o *options) writeBatchReport(w io.Writer, results []domainTaskResult, done
 		"not_started": "未执行", "submitted": "已提交部署",
 	}
 	var report strings.Builder
+	appendBatchScope(&report, results)
 	groups := map[int]bool{}
-	writes := make(plannedRecordWrites)
 	var previewWrites bool
 	for _, row := range results {
 		change, _ := row.Result.(changeResult)
-		var prior int
-		if o.dryRun {
-			prior = writes.previous(row, change)
-		}
 		if change.preview != nil {
 			fmt.Fprintf(&report, "%d. ", row.Task)
-			if prior > 0 {
-				fmt.Fprintf(&report, "单项预览 · 与第 %d 项涉及相同域名和视图，执行到本项时会重新读取 BAM。\n   ", prior)
+			if row.ConflictsWith > 0 {
+				fmt.Fprintf(&report, "单项预览 · 与第 %d 项涉及相同域名和视图，请先合并为一项，再重新读取预览。\n   ", row.ConflictsWith)
 			}
 			change.preview.appendPreview(&report, change.Steps, o.detail)
 			if row.Error != "" {
@@ -53,7 +49,7 @@ func (o *options) writeBatchReport(w io.Writer, results []domainTaskResult, done
 		}
 		row.appendDeployment(&report, change, groups)
 	}
-	if previewWrites && o.noDeploy {
+	if previewWrites && !o.deploy {
 		report.WriteString("DNS 变更" + previewWithoutDeployment)
 	}
 	fmt.Fprintf(&report, "\n共 %d 项 · 成功 %d · 未成功 %d · 未执行 %d\n", len(results), done, failed, pending)
@@ -62,26 +58,6 @@ func (o *options) writeBatchReport(w io.Writer, results []domainTaskResult, done
 		return fmt.Errorf("写入批量任务结果失败：%w", err)
 	}
 	return nil
-}
-
-type recordScope struct {
-	name string
-	view int64
-}
-
-type plannedRecordWrites map[recordScope]int
-
-// Each task reads BAM independently during dry-run. Identify the last earlier
-// write that could change the before-values shown for this task.
-func (writes plannedRecordWrites) previous(row domainTaskResult, result changeResult) int {
-	var prior int
-	for _, view := range result.Views {
-		prior = max(prior, writes[recordScope{row.Name, view}])
-	}
-	for _, s := range result.Steps {
-		writes[recordScope{row.Name, s.ViewID}] = row.Task
-	}
-	return prior
 }
 
 func (row domainTaskResult) appendStatus(report *strings.Builder, status string) error {

@@ -3,6 +3,7 @@ package operator_test
 import (
 	"encoding/json"
 	"maps"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -89,8 +90,9 @@ func TestEnvironmentEvidence(t *testing.T) {
 		t.Fatalf("default environment confirmed-empty lookup: %v, %v", stored, err)
 	}
 
-	config, err := filepath.Abs("../bam.example.yml")
-	if err != nil {
+	config := filepath.Join(t.TempDir(), "bam.yml")
+	const body = "environment: lab\nbam: {url: https://bam.example.test, configuration_id: 10}\n"
+	if err := os.WriteFile(config, []byte(body), 0600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("BAM_CONFIG", config)

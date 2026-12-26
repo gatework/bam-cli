@@ -17,6 +17,11 @@ import (
 type step = workflow.Step
 
 type changeResult struct {
+	Environment       string `json:"environment,omitempty"`
+	Configuration     int64  `json:"configuration_id,omitempty"`
+	Server            string `json:"server,omitempty"`
+	PlanDigest        string `json:"plan_digest,omitempty"`
+	fingerprint       string
 	RecheckViews      []int64 `json:"recheck_views,omitempty"`
 	Views             []int64 `json:"view_ids,omitempty"`
 	dnsRecord         *dnsRecordSummary
@@ -37,14 +42,11 @@ func isFixedBinding(steps []step) bool {
 
 func (o *options) writeFlags(cmd *cobra.Command) {
 	flags := cmd.Flags()
-	flags.BoolVar(&o.dryRun, "dry-run", false, "预览变更和部署目标，跳过实际执行")
-	flags.BoolVar(&o.deploy, "deploy", false, "显式提交部署（配置已一致时也提交）")
-	_ = flags.MarkHidden("deploy")
-	flags.BoolVar(&o.noDeploy, "no-deploy", false, "仅写入 BAM，跳过自动部署")
-	flags.BoolVar(&o.wait, "wait", false, "等待部署任务结束")
+	flags.BoolVar(&o.apply, "apply", false, "保存到 BAM，省略时仅预览")
+	flags.BoolVar(&o.deploy, "deploy", false, "同时部署完整服务，单独使用只预览目标")
+	flags.BoolVar(&o.wait, "wait", false, "等待部署完成，需要 --apply --deploy")
+	flags.StringVar(&o.confirm, "confirm", "", "确认破坏性变更的预览摘要")
 	flags.StringVar(&o.comment, "comment", "", "BAM 变更备注")
-	cmd.MarkFlagsMutuallyExclusive("deploy", "no-deploy")
-	cmd.MarkFlagsMutuallyExclusive("wait", "no-deploy")
 }
 
 func (o *options) writeOptions() []bam.WriteOption {
@@ -68,15 +70,8 @@ func (o *options) applyChange(cmd *cobra.Command, api *session, service deployme
 	targets func(context.Context) ([]deploymentTarget, error), steps []step,
 ) error {
 	ctx := cmd.Context()
-	result := changeResult{State: "unchanged", Steps: steps, dnsRecord: o.dnsRecord, Views: o.dnsViews, preview: o.preview}
-	deploy := !o.noDeploy
-	if o.wait && !deploy {
-		return invalid("--wait 不能与 --no-deploy 同时使用")
-	}
-	if len(steps) == 0 && !o.deploy {
-		return emit(cmd, o, result)
-	}
-	if deploy {
+	result := changeResult{Environment: api.settings.Environment, Server: api.settings.BAM.URL, Configuration: api.settings.BAM.ConfigurationID, State: "unchanged", Steps: steps, dnsRecord: o.dnsRecord, Views: o.dnsViews, preview: o.preview}
+	if len(steps) > 0 && o.deploy {
 		servers, err := targets(ctx)
 		if err != nil {
 			return err
@@ -86,21 +81,27 @@ func (o *options) applyChange(cmd *cobra.Command, api *session, service deployme
 			result.Servers = append(result.Servers, target.ServerID)
 		}
 	}
+	if err := o.review(cmd, api, &result); err != nil {
+		return err
+	}
 	return o.executeChange(cmd, api, service, result)
 }
 
 func (o *options) executeChange(cmd *cobra.Command, api *session, service deployment.Service, result changeResult) error {
 	steps := result.Steps
 	ctx := cmd.Context()
-	if len(steps) == 0 && !o.deploy {
+	if len(steps) == 0 {
 		return emit(cmd, o, result)
 	}
-	if o.dryRun {
+	if !o.apply {
 		for i := range steps {
 			steps[i].State = "planned"
 		}
 		result.State = "planned"
-		return emit(cmd, o, result)
+		if err := emit(cmd, o, result); err != nil {
+			return err
+		}
+		return o.previewHint(cmd, result.PlanDigest)
 	}
 	result.State = "complete"
 	fixedBinding := isFixedBinding(steps)
@@ -125,7 +126,7 @@ func (o *options) executeChange(cmd *cobra.Command, api *session, service deploy
 		result.State = workflow.FailureState(steps)
 		return errors.Join(emit(cmd, o, result), err)
 	}
-	if !o.noDeploy && !o.deferDeployment {
+	if o.deploy && !o.deferDeployment {
 		return o.finishDeployment(cmd, api, service, result, fixedBinding)
 	}
 	return emit(cmd, o, result)
@@ -177,8 +178,8 @@ func identify[T any](items []T, predicate func(T) bool) (T, error) {
 	}
 }
 
-func deleteStep(action string, id int64, run func(context.Context) error) step {
-	return step{Action: action, ObjectID: id, Apply: func(ctx context.Context) (any, error) { return nil, run(ctx) }}
+func deleteStep(action string, id int64, before any, run func(context.Context) error) step {
+	return step{Action: action, ObjectID: id, Before: before, Apply: func(ctx context.Context) (any, error) { return nil, run(ctx) }}
 }
 
 func optionsWith(o *options, extras ...bam.WriteOption) []bam.WriteOption {

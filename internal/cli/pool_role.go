@@ -28,7 +28,7 @@ func (p *poolPlan) apply(cmd *cobra.Command, o *options, api *session) error {
 		}
 		targets, err := api.dhcpDeploymentTargets(ctx, p.scope)
 		if errors.Is(err, errNoDHCPRole) {
-			return nil, fmt.Errorf("%w。未写入 BAM。请用 bam bdds 查看设备，再用 --server 指定 DHCP 主服务器，或用 --no-deploy 仅写入 BAM", err)
+			return nil, fmt.Errorf("%w。未写入 BAM。请用 bam bdds 查看设备，再用 --server 指定 DHCP 主服务器，或用 --apply 仅写入 BAM", err)
 		}
 		return targets, err
 	}, p.steps)
@@ -129,7 +129,7 @@ func (b poolRoleBinding) create(ctx context.Context, api *session, networkID int
 	if err != nil {
 		return nil, workflow.VerificationError{
 			BeforeWrite: true,
-			Err:         fmt.Errorf("网段 %s 的 DHCP 角色未提交，请重新预览（--dry-run）：%w", b.NetworkCIDR, err),
+			Err:         fmt.Errorf("网段 %s 的 DHCP 角色未提交，请重新预览：%w", b.NetworkCIDR, err),
 		}
 	}
 	// Keep the HAL owner and interface fields that the typed Role projection omits.

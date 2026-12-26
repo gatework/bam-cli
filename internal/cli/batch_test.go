@@ -33,7 +33,7 @@ func TestBatchReportsInvalidItemsAndContinues(t *testing.T) {
 	if err := os.WriteFile(list, []byte(manifest), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	status, output, stderr := invoke(t, config, "batch", list, "--dry-run")
+	status, output, stderr := invoke(t, config, "batch", "-f", list, "--deploy")
 	if status != 1 || !strings.Contains(output, "cache.example.test") || !strings.Contains(output, "请设置 BAM_SSH_PASSWORD") || !strings.Contains(output, `"state":"invalid"`) {
 		t.Fatalf("exit %d, stdout %q, stderr %q", status, output, stderr)
 	}
@@ -126,13 +126,13 @@ func TestForwardBatchForceContinuesAfterFailedRecreation(t *testing.T) {
 	if err := os.WriteFile(file, []byte("# Domains\nold.example.test\nnew.example.test\nNEW.EXAMPLE.TEST. # Duplicate\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	args := []string{"forward", "--file", file, "--force"}
-	code, out, errs := invoke(t, path, append(args, "--dry-run")...)
+	args := []string{"dns-forward", "--file", file, "--force"}
+	code, out, errs := invoke(t, path, append(args, "--deploy")...)
 	if code != 0 || removed.Load() != 0 || created.Load() != 0 || deployments.Load() != 0 ||
 		!strings.Contains(out, `"action":"delete_zone"`) || !strings.Contains(out, `"state":"planned"`) || strings.Contains(out, `"task":3`) {
 		t.Fatalf("preview exit %d, removed %d, created %d, stdout %s, stderr %s", code, removed.Load(), created.Load(), out, errs)
 	}
-	code, out, errs = invoke(t, path, "forward", "new.example.test", "--profile", "global", "--follow-cname=false", "--dry-run")
+	code, out, errs = invoke(t, path, "dns-forward", "new.example.test", "--profile", "global", "--follow-cname=false", "--deploy")
 	if code != 0 || !strings.Contains(out, `"interfaces":[{"id":103`) || created.Load() != 0 || deployments.Load() != 0 {
 		t.Fatalf("international preview exit %d, stdout %s, stderr %s", code, out, errs)
 	}
@@ -141,12 +141,12 @@ func TestForwardBatchForceContinuesAfterFailedRecreation(t *testing.T) {
 	if err := os.WriteFile(manifest, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, args := range [][]string{args, {"batch", manifest}} {
+	for _, args := range [][]string{args, {"batch", "-f", manifest}} {
 		removed.Store(0)
 		created.Store(0)
 		roles.Store(0)
 		deployments.Store(0)
-		code, out, errs := invoke(t, path, args...)
+		code, out, errs := invoke(t, path, confirmed(t, path, append(args, "--apply", "--deploy")...)...)
 		if code != 1 || removed.Load() != 1 || created.Load() != 2 || roles.Load() != 2 || deployments.Load() != 0 ||
 			!strings.Contains(out, `"name":"old.example.test","state":"partial"`) ||
 			!strings.Contains(out, `"name":"new.example.test","state":"partial"`) ||
@@ -249,12 +249,12 @@ func TestBatchMergesDNSDeploymentsAndReusesLogin(t *testing.T) {
 		t.Fatal(err)
 	}
 	manifest := filepath.Join(filepath.Dir(path), "changes.yml")
-	data := []byte("tasks:\n  - {action: record, name: a.example.test, addresses: [192.0.2.1]}\n  - {action: flush, name: invalid}\n  - {action: record, name: b.example.test, addresses: [192.0.2.2]}\n  - {action: record, name: c.example.test, addresses: [192.0.2.3]}\n")
+	data := []byte("tasks:\n  - {action: record, name: a.example.test, addresses: [192.0.2.1]}\n  - {action: record, name: b.example.test, addresses: [192.0.2.2]}\n  - {action: record, name: c.example.test, addresses: [192.0.2.3]}\n")
 	if err := os.WriteFile(manifest, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	var out, errs bytes.Buffer
-	code := cli.Run(t.Context(), []string{"--config", path, "--quiet", "batch", manifest}, &out, &errs)
+	code := cli.Run(t.Context(), []string{"--config", path, "--quiet", "batch", "-f", manifest, "--apply", "--deploy"}, &out, &errs)
 	if code != 1 || writes.Load() != 3 || posts.Load() != 5 || logins.Load() != 1 || logouts.Load() != 1 {
 		t.Fatalf("exit %d, writes %d, deployments %d, login/logout %d/%d, stdout %s, stderr %s", code, writes.Load(), posts.Load(), logins.Load(), logouts.Load(), &out, &errs)
 	}

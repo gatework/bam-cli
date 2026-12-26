@@ -23,15 +23,17 @@ func TestHumanRoutesCarryInputsWithoutExecutingBAM(t *testing.T) {
 		want    []string
 		missing string
 	}{
-		{"bam.host.add", nil, nil, "domain"},
-		{"bam.host.add", map[string]any{"domain": "node.example.test", "network": "192.0.2.0/24", "next": true, "view": int64(10)}, []string{"--network=192.0.2.0/24", "--next=true", "--view=10", "--", "node.example.test"}, ""},
-		{"bam.host.resume", map[string]any{"execution-id": "00112233445566778899aabbccddeeff", "apply": true}, []string{"--apply=true", "--", "00112233445566778899aabbccddeeff"}, ""},
-		{"bam.host.resume", map[string]any{"execution-id": "00112233445566778899aabbccddeeff", "confirmed-ip": "192.0.2.8"}, []string{"--confirmed-ip=192.0.2.8", "--", "00112233445566778899aabbccddeeff"}, ""},
+		{"bam.batch", map[string]any{"file": "tasks.yml"}, []string{"--file=tasks.yml"}, ""},
+		{"bam.host", nil, nil, "domain"},
+		{"bam.host", map[string]any{"domain": "node.example.test", "target": "192.0.2.0/24", "view": int64(10)}, []string{"--view=10", "--", "node.example.test", "192.0.2.0/24"}, ""},
+		{"bam.host.resume", map[string]any{"execution-id": "00112233445566778899aabbccddeeff"}, []string{"--", "00112233445566778899aabbccddeeff"}, ""},
 		{"bam.ip-assign", nil, nil, "ip"},
-		{"bam.ip-assign", map[string]any{"ip": "192.0.2.20", "mac": "02:00:00:00:00:08", "dry-run": true}, []string{"--dry-run=true", "--", "192.0.2.20", "02:00:00:00:00:08"}, ""},
-		{"bam.deploy.submit", map[string]any{"service": "dns", "server-id": []int64{10, 11}}, []string{"--server-id=10", "--server-id=11", "--", "dns"}, ""},
-		{"bam.flush", map[string]any{"domains": []string{"a.example", "b.example"}}, []string{"--", "a.example", "b.example"}, ""},
-		{"bam.flush", map[string]any{"file": "records list.txt"}, []string{"--file=records list.txt"}, ""},
+		{"bam.ip-assign", map[string]any{"ip": "192.0.2.20", "mac": "02:00:00:00:00:08"}, []string{"--", "192.0.2.20", "02:00:00:00:00:08"}, ""},
+		{"bam.deploy", map[string]any{"service": "dns", "server-id": []int64{10, 11}}, []string{"--server-id=10", "--server-id=11", "--", "dns"}, ""},
+		{"bam.dns-flush", map[string]any{"domains": []string{"a.example", "b.example"}}, []string{"--", "a.example", "b.example"}, ""},
+		{"bam.dns-forward", map[string]any{"file": "records list.txt"}, []string{"--file=records list.txt"}, ""},
+		{"bam.dns", map[string]any{"file": "-"}, []string{"--file=-"}, ""},
+		{"bam.dns", map[string]any{"domain": "alias.example.test", "values": []string{"app.example.test"}}, []string{"--", "alias.example.test", "app.example.test"}, ""},
 	} {
 		for _, r := range []*operator.Registry{native, bound} {
 			d, e := r.Call(t.Context(), tc.id, tc.args, nil)

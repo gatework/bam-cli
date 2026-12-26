@@ -10,7 +10,16 @@ import (
 
 func (r HostRun) unresolvedDeployment() bool {
 	for _, d := range r.Deployments {
-		if d.TaskID == 0 && d.State != "planned" && d.State != "rejected" {
+		if d.TaskID > 0 {
+			continue
+		}
+		if d.TaskID < 0 || d.WorkflowID != 0 {
+			return true
+		}
+		switch d.State {
+		case "planned", "not_started", "rejected":
+			// No submission was sent, or BAM explicitly rejected it.
+		default:
 			return true
 		}
 	}
@@ -100,7 +109,11 @@ func waitDeploymentsOnce(ctx context.Context, tasks *deployment.Client, results 
 
 func (e *hostExecution) persistDeployments(ctx context.Context) error {
 	for i := range e.run.Deployments {
-		e.run.Deployments[i].Message = ""
+		d := &e.run.Deployments[i]
+		d.Message = ""
+		if d.terminal() {
+			d.WaitUnconfirmed = false
+		}
 	}
 	return e.save(ctx, e.run)
 }

@@ -73,7 +73,7 @@ func TestNetworkLookupStopsOnceAmbiguityIsProven(t *testing.T) {
 				}
 				send(t, w, strings.TrimSuffix(tc.data, "}")+`,"_links":{"next":{"href":"?offset=20"}}}`)
 			})
-			code, out, errs := invokeHuman(t, path, "ipam", "network", "add", dhcpCIDR, "--no-deploy")
+			code, out, errs := invokeHuman(t, path, "ipam", "network", "add", dhcpCIDR, "--apply")
 			if code != 1 || out != "" || pages.Load() != tc.pages || !strings.Contains(errs, tc.wantErr) {
 				t.Fatalf("exit %d, pages %d, result %s, stderr %s", code, pages.Load(), out, errs)
 			}
@@ -123,8 +123,8 @@ func TestAddressLookupShowsAllocationSummary(t *testing.T) {
 			w.WriteHeader(http.StatusNotFound)
 		}
 	})
-	for _, args := range [][]string{{"ipam", "address", "get", "192.0.2.20"}, {"192.0.2.20"}, {"ip", "192.0.2.20"}} {
-		args = append(args, "--live")
+	for _, args := range [][]string{{"ipam", "address", "get", "192.0.2.20"}, {"ip", "192.0.2.20"}} {
+
 		var out, errs bytes.Buffer
 		code := cli.Run(t.Context(), append([]string{"--config", path}, args...), &out, &errs)
 		for _, want := range []string{"192.0.2.20 · DHCP 固定绑定", "office-client", "C0:C7:DB:D1:EA:E8", "192.0.2.0/24 · Office", "192.0.2.254", "租约到期", "UTC"} {
@@ -144,7 +144,7 @@ func TestAddressLookupShowsAllocationSummary(t *testing.T) {
 			}
 		}
 	}
-	code, out, errs := invokeNative(t, "/no-bam-credentials", "--json", "ipam", "address", "get", "192.0.2.20")
+	code, out, errs := invokeNative(t, "/no-bam-credentials", "--offline", "--json", "ipam", "address", "get", "192.0.2.20")
 	var compact bytes.Buffer
 	if err := json.Compact(&compact, []byte(out)); err != nil {
 		t.Fatal(err)
@@ -154,7 +154,7 @@ func TestAddressLookupShowsAllocationSummary(t *testing.T) {
 		t.Fatalf("JSON exit %d, stdout %s, stderr %s", code, out, errs)
 	}
 	var stdout, stderr bytes.Buffer
-	code = cli.Run(t.Context(), []string{"--config", path, "ipam", "address", "get", "192.0.2.21", "--live"}, &stdout, &stderr)
+	code = cli.Run(t.Context(), []string{"--config", path, "ipam", "address", "get", "192.0.2.21"}, &stdout, &stderr)
 	if code != 0 || !strings.Contains(stdout.String(), "192.0.2.21 · 未找到分配记录") || !strings.Contains(stdout.String(), "192.0.2.0/24") {
 		t.Fatalf("unallocated exit %d, stdout %s, stderr %s", code, &stdout, &stderr)
 	}

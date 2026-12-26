@@ -20,7 +20,7 @@ func OperationsForEnvironment(environment, _ string) []op.Operation {
 	for i := range items {
 		items[i] = bindEnvironment(items[i], environment)
 	}
-	return managedAccess(items)
+	return items
 }
 
 func bindEnvironment(item op.Operation, environment string) op.Operation {

@@ -19,10 +19,8 @@ func humanInputs(item op.Operation, root *cobra.Command) op.Operation {
 	var parts []op.HandoffOperand
 	one := func(name string) { parts = []op.HandoffOperand{{Name: name}} }
 	switch path {
-	case "batch":
-		one("file")
-	case "deploy", "deploy.submit":
-		parts = []op.HandoffOperand{{Name: "service", Optional: path == "deploy", Values: []string{"dns", "dhcp"}}}
+	case "deploy":
+		parts = []op.HandoffOperand{{Name: "service", Values: []string{"dns", "dhcp"}}}
 	case "deploy.wait":
 		one("task")
 	case "dhcp-pool.add", "dhcp-pool.update", "dhcp.range.add", "ipam.network.add", "ipam.network.delete", "ipam.network.update":
@@ -31,27 +29,34 @@ func humanInputs(item op.Operation, root *cobra.Command) op.Operation {
 		one("range-id")
 	case "dhcp.reservation.add", "dhcp.reservation.delete", "dhcp.reservation.fix", "dhcp.reservation.update":
 		one("ip")
-	case "host.add":
-		one("domain")
+	case "host":
+		parts = []op.HandoffOperand{{Name: "domain"}, {Name: "target"}}
 	case "host.resume":
 		one("execution-id")
 	case "ip-assign":
 		parts = []op.HandoffOperand{{Name: "ip"}, {Name: "mac", Optional: true}}
 	case "dns":
-		parts = []op.HandoffOperand{{Name: "domain"}, {Name: "addresses", Optional: true, Multiple: true}}
+		parts = []op.HandoffOperand{{Name: "domain", InsteadOf: "file"}, {Name: "values", Multiple: true, InsteadOf: "file"}}
 	case "dns.blacklist.add", "dns.blacklist.delete", "dns.blacklist.update", "dns.override.set", "dns.record.add", "dns.zone.add", "dns.zone.delete", "dns.zone.update":
 		one("domain")
-	case "dns.cache.flush", "dns.forward.set", "flush", "forward":
+	case "dns-flush", "dns-forward":
 		parts = []op.HandoffOperand{{Name: "domains", Multiple: true, InsteadOf: "file"}}
 	case "dns.record.delete", "dns.record.update":
 		one("record-id")
 	}
-	return item.WithHandoffInputs(cmd, parts, func(f *pflag.Flag) bool {
-		switch f.Name {
-		case "help", "config", "env-file", "json", "format", "quiet", "live", "version", "example":
-			return false
-		default:
-			return true
-		}
-	})
+	return item.WithHandoffInputs(cmd, parts, previewFlag)
+}
+
+// Adding a native flag must not implicitly expose an input or give a
+// generated command authority to execute or confirm a change.
+func previewFlag(f *pflag.Flag) bool {
+	switch f.Name {
+	case "environment", "detail", "file", "view", "view-group", "network", "zone", "policy-id",
+		"ptr", "replace", "external", "override", "force", "profile", "follow-cname", "no-follow-cname",
+		"type", "data", "target-id", "ttl", "priority", "weight", "port", "deployment-enabled",
+		"mac", "name", "gateway", "block-id", "dns", "start", "end", "range-id",
+		"server", "server-id", "host-timeout", "deploy":
+		return true
+	}
+	return false
 }

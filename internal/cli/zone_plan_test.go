@@ -53,7 +53,11 @@ func TestForwardRoleOwnershipAndPartialWrites(t *testing.T) {
 			if err := os.WriteFile(path, []byte(strings.Replace(string(cfg), "dns:\n", profiles, 1)), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			code, out, stderr := invoke(t, path, "forward", "app.example.test", "--view", "10")
+			args := []string{"dns-forward", "app.example.test", "--view", "10", "--apply", "--deploy"}
+			if tc.state != "" && tc.state != "unconfirmed" {
+				args = confirmed(t, path, args...)
+			}
+			code, out, stderr := invoke(t, path, args...)
 			writes := writeCalls(calls())
 			var result struct{ State string }
 			if (code == 0) != (tc.state == "submitted") || !slices.Equal(writes, tc.writes) ||
@@ -78,7 +82,7 @@ func TestZoneRenameReceipt(t *testing.T) {
 			path, calls := mockDHCPTargets(t, map[string]string{
 				"GET /zones": resourcePage(zone), "GET /zones/90": zone, "PUT /zones/90": renamed,
 			}, "")
-			code, out, stderr := invoke(t, path, "dns", "zone", "update", "app.prod.example.test", "--name", "web")
+			code, out, stderr := invoke(t, path, "dns", "zone", "update", "app.prod.example.test", "--name", "web", "--apply", "--deploy")
 			want := []string{"PUT /zones/90"}
 			if tc.success {
 				want = append(want, "POST /servers/200/deployments DNS")
@@ -106,7 +110,11 @@ func TestZoneMutationsRecheckViewAndName(t *testing.T) {
 				"DELETE /zones/90": "", "PUT /zones/90": current,
 			}, "")
 			for _, action := range [][]string{{"delete", "app.example.test"}, {"update", "app.example.test", "--deployment-enabled=true"}} {
-				code, out, stderr := invoke(t, path, append([]string{"dns", "zone"}, action...)...)
+				args := append(append([]string{"dns", "zone"}, action...), "--apply")
+				if action[0] == "delete" {
+					args = confirmed(t, path, args...)
+				}
+				code, out, stderr := invoke(t, path, args...)
 				if writes := writeCalls(calls()); code == 0 || len(writes) != 0 || !strings.Contains(out, `"state":"not_started"`) {
 					t.Errorf("%v: exit %d, writes %v, result %s, stderr %s", action, code, writes, out, stderr)
 				}
@@ -124,7 +132,7 @@ func TestZoneDeletePreviewOnlyRemovesLocalOptions(t *testing.T) {
 			`{"id":80,"type":"DNSOption","name":"local-setting","_links":{"up":{"href":"/api/v2/zones/90"}}}`,
 			`{"id":81,"type":"DNSOption","name":"inherited-setting","_links":{"up":{"href":"/api/v2/views/10"}}}`),
 	}, "")
-	code, out, stderr := invoke(t, path, "dns", "zone", "delete", "app.example.test", "--dry-run")
+	code, out, stderr := invoke(t, path, "dns", "zone", "delete", "app.example.test", "--deploy")
 	if writes := writeCalls(calls()); code != 0 || !strings.Contains(out, "local-setting") || strings.Contains(out, "inherited-setting") || len(writes) != 0 {
 		t.Errorf("exit %d, writes %v, result %s, stderr %s", code, writes, out, stderr)
 	}

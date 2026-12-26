@@ -39,35 +39,31 @@ type zoneInspection struct {
 	Options  []dns.Option     `json:"options,omitempty"`
 }
 
-func presets(o *options, forward bool) *cobra.Command {
-	p := preset{forward: forward, kind: "A"}
-	name := "override"
-	if forward {
-		name = "forward"
-	}
-	root := &cobra.Command{Use: name, Short: "管理 DNS 强解析或转发配置"}
-	o.dnsFlags(root, true, true)
-	root.AddCommand(command("get <fqdn>", "逐视图查询配置", 1, o.dnsOperation("", func(cmd *cobra.Command, args []string, api *session, views selectedViews) error {
-		p.views = views.ids
-		return p.get(cmd, o, api, args[0])
-	})))
-	var set *cobra.Command
-	if forward {
-		set = forwardSetCommand(o, &p, "set")
-	} else {
-		set = command("set <fqdn>", "将配置应用到所选视图", 1, o.dnsOperation("", func(cmd *cobra.Command, args []string, api *session, views selectedViews) error {
+func presetGetCommand(o *options, forward bool) *cobra.Command {
+	cmd := command("get <域名>", "按视图查看当前配置", 1,
+		o.dnsOperation(defaultViewGroup, func(cmd *cobra.Command, args []string, api *session, views selectedViews) error {
+			return (preset{forward: forward, views: views.ids}).get(cmd, o, api, args[0])
+		}))
+	o.dnsFlags(cmd, false, true)
+	return cmd
+}
+
+func overrideCommands(o *options) *cobra.Command {
+	root := &cobra.Command{Use: "override", Short: "管理独立区域的强解析"}
+	p := preset{kind: "A"}
+	set := command("set <域名>", "设置强解析记录", 1,
+		o.dnsOperation(defaultViewGroup, func(cmd *cobra.Command, args []string, api *session, views selectedViews) error {
 			p.views = views.ids
 			return p.set(cmd, o, api, args[0])
 		}))
-		flags := set.Flags()
-		flags.BoolVar(&p.replace, "replace-zone", false, "删除并重建精确匹配的整个 DNS 区域")
-		flags.BoolVar(&p.replace, "force", false, "删除精确匹配的 DNS 区域及其内容，再重建强解析")
-		flags.StringVar(&p.kind, "type", "A", "Generic 记录类型")
-		flags.StringVar(&p.data, "data", "", "记录数据")
-		_ = set.MarkFlagRequired("data")
-		o.writeFlags(set)
-	}
-	root.AddCommand(set)
+	o.dnsFlags(set, false, true)
+	flags := set.Flags()
+	flags.BoolVar(&p.replace, "force", false, "删除精确匹配的区域及其内容，再重建强解析")
+	flags.StringVar(&p.kind, "type", "A", "Generic 记录类型")
+	flags.StringVar(&p.data, "data", "", "记录数据")
+	_ = set.MarkFlagRequired("data")
+	o.writeFlags(set)
+	root.AddCommand(presetGetCommand(o, false), set)
 	return root
 }
 
@@ -81,7 +77,7 @@ func (p preset) get(cmd *cobra.Command, o *options, api *session, raw string) er
 	var failure error
 	for _, view := range views {
 		row := map[string]any{"view_id": view}
-		zone, err := lookupZone(ctx, api.client, view, name)
+		zone, err := api.lookupZone(ctx, view, name)
 		if err == nil {
 			var receipt presetReceipt
 			receipt, err = p.readZone(ctx, api, zone, name)
@@ -107,13 +103,10 @@ func (p preset) get(cmd *cobra.Command, o *options, api *session, raw string) er
 		}
 		report = append(report, row)
 	}
-	if !o.json && o.observe != nil {
-		o.observe(report)
-	}
 	if o.json {
 		return errors.Join(emit(cmd, o, report), failure)
 	}
-	return failure
+	return errors.Join(o.observation.record(report), failure)
 }
 
 type presetReceipt struct {
@@ -153,7 +146,7 @@ func (p preset) readZone(ctx context.Context, api *session, zone dns.Zone, name 
 	if p.forward {
 		return receipt, nil
 	}
-	records := dns.New(api.client).Records(zone.ID)
+	records := dns.New(api.client).GlobalRecords()
 	items, err := ownerRecords(ctx, api, zone, name)
 	if err != nil {
 		return receipt, err
@@ -376,8 +369,8 @@ func (p preset) planView(ctx context.Context, o *options, api *session, view int
 		if err != nil {
 			return nil, err
 		}
-		remove := deleteStep("delete_zone", zone.ID, func(ctx context.Context) error {
-			return api.deleteZone(ctx, inspection.Zone, o.writeOptions())
+		remove := deleteStep("delete_zone", zone.ID, inspection, func(ctx context.Context) error {
+			return api.deleteZone(ctx, inspection, o.writeOptions())
 		})
 		remove.Detail = inspection
 		steps = append(steps, remove)
@@ -398,7 +391,7 @@ func (p preset) planView(ctx context.Context, o *options, api *session, view int
 			return nil, err
 		}
 		zone = dns.Zone{Name: name, AbsoluteName: name}
-		steps = append(steps, step{Action: "create_zone", Detail: name, Apply: func(ctx context.Context) (any, error) {
+		steps = append(steps, step{Action: "create_zone", ParentZoneID: parent.id, Detail: name, Apply: func(ctx context.Context) (any, error) {
 			zone, err = api.createZone(ctx, parent, view, spec, o.writeOptions())
 			return zone, err
 		}})
@@ -415,6 +408,7 @@ func (p preset) planView(ctx context.Context, o *options, api *session, view int
 		}
 		steps = append(steps, recordSteps...)
 	}
+	setStepZone(steps, zone.ID)
 	for i := range steps {
 		steps[i].ViewID = view
 	}
@@ -457,7 +451,7 @@ func (p preset) checkExistingRoles(api *session, roles []zoneRole, desired []dns
 			}
 		}
 	}
-	return errors.New("现有角色与配置拓扑不符，如需重建，请先用 --force --dry-run 查看影响范围")
+	return errors.New("现有角色与配置拓扑不符，如需重建，请先加 --force 预览影响范围")
 }
 
 func rolesFit(roles []zoneRole, specs []dns.RoleSpec) bool {
@@ -488,7 +482,7 @@ func (p preset) planApex(o *options, api *session, zone *dns.Zone, name string, 
 	var matches []dns.Record
 	for _, record := range records {
 		if record.Type == string(dns.Alias) || record.Type == string(dns.Host) && (p.kind == "A" || p.kind == "AAAA") {
-			return nil, errors.New("区域顶点已有冲突记录，如需重建，请先用 --force --dry-run 查看影响范围")
+			return nil, errors.New("区域顶点已有冲突记录，如需重建，请先加 --force 预览影响范围")
 		}
 		data, ok := record.Details.(*dns.GenericDetails)
 		if ok && data.RecordType == p.kind {
@@ -504,13 +498,13 @@ func (p preset) planApex(o *options, api *session, zone *dns.Zone, name string, 
 			return nil, nil
 		}
 		changes := dns.GenericChanges{RData: bam.Set(p.data)}
-		return []step{{Action: "update_apex_record", ObjectID: record.ID, Detail: p.data, Apply: func(ctx context.Context) (any, error) {
+		return []step{{Action: "update_apex_record", ObjectID: record.ID, Detail: p.data, Destructive: true, Before: record, Apply: func(ctx context.Context) (any, error) {
 			updated, err := api.updateRecord(ctx, *zone, record, changes, optionsWith(o, dns.WithSameNameAsZone(true)))
 			return updated.ID, err
 		}}}, nil
 	}
 	return []step{{Action: "create_apex_record", Detail: map[string]string{"type": p.kind, "data": p.data}, Apply: func(ctx context.Context) (any, error) {
-		record, err := createDNSRecord(ctx, api.client, o, *zone, name, dns.GenericRecordSpec{Name: zone.Name, RecordType: p.kind, RData: p.data})
+		record, err := api.createDNSRecord(ctx, o, *zone, name, dns.GenericRecordSpec{Name: zone.Name, RecordType: p.kind, RData: p.data})
 		return record.ID, err
 	}}}, nil
 }
@@ -528,14 +522,14 @@ func locatePresetZone(ctx context.Context, api *session, view int64, name string
 			err = bam.ErrNotFound
 		}
 	} else {
-		zone, err = lookupZone(ctx, api.client, view, name)
+		zone, err = api.lookupZone(ctx, view, name)
 	}
 	return zone, parentZone, err
 }
 
-func presetZoneParent(ctx context.Context, api *session, view int64, name string, combined bool, parentZone dns.Zone) (dns.Zones, dns.ZoneSpec, error) {
+func presetZoneParent(ctx context.Context, api *session, view int64, name string, combined bool, parentZone dns.Zone) (zoneParent, dns.ZoneSpec, error) {
 	if !combined {
-		return newZone(ctx, api.client, view, name)
+		return api.newZone(ctx, view, name)
 	}
 	client := dns.New(api.client)
 	parent := client.Zones(view)
@@ -543,5 +537,5 @@ func presetZoneParent(ctx context.Context, api *session, view int64, name string
 		parent = client.Subzones(parentZone.ID)
 	}
 	enabled := true
-	return parent, dns.ZoneSpec{AbsoluteName: name, DeploymentEnabled: &enabled}, nil
+	return zoneParent{zones: parent, id: parentZone.ID}, dns.ZoneSpec{AbsoluteName: name, DeploymentEnabled: &enabled}, nil
 }

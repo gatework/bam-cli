@@ -19,7 +19,6 @@ import (
 
 type domainLookup struct {
 	zoneForwarding         bool
-	recordRows             []recordRow
 	Name                   string             `json:"name"`
 	Kind                   string             `json:"configuration,omitempty"`
 	ViewName               string             `json:"view_name,omitempty"`
@@ -84,27 +83,10 @@ func (o *options) lookupDomains(cmd *cobra.Command, api *session, views []int64,
 		}
 	}
 	failure := errors.Join(append(failures, ctx.Err())...)
-	if !o.json && o.observe != nil {
-		if o.recordLookupJSON {
-			o.observe(results[0].recordRows)
-		} else {
-			o.observe(results)
-		}
-	}
 	if o.json {
-		if o.recordLookupJSON {
-			row := results[0]
-			// The legacy record array has no fields for lookup diagnostics.
-			for _, message := range []string{row.Error, row.ClientMatchError} {
-				if message != "" {
-					failure = errors.Join(failure, errors.New(message))
-				}
-			}
-			return errors.Join(emit(cmd, o, row.recordRows), failure)
-		}
 		return errors.Join(emit(cmd, o, results), failure)
 	}
-	return errors.Join(writeReport(cmd.OutOrStdout(), &report), failure)
+	return errors.Join(o.observation.record(results), writeReport(cmd.OutOrStdout(), &report), failure)
 }
 
 func queryDomainViews(ctx context.Context, api *session, names []string, views []int64) []domainLookup {
@@ -355,7 +337,10 @@ func (q *domainQuery) loadZoneCandidates(ctx context.Context, view int64, keys [
 			return err
 		}
 		key := zoneKey{view: zone.View.ID, name: strings.ToLower(strings.TrimSuffix(zone.AbsoluteName, "."))}
-		if _, selected := matches[key]; selected && zone.ID > 0 && zone.Type == "Zone" {
+		if _, selected := matches[key]; selected && zone.Type == "Zone" {
+			if err := q.api.checkZoneScope(zone, view); err != nil {
+				return err
+			}
 			matches[key] = append(matches[key], zone)
 		}
 	}
@@ -370,14 +355,14 @@ func (api *session) readDomain(ctx context.Context, zone dns.Zone, name string, 
 
 func (api *session) readDomainRecords(ctx context.Context, zone dns.Zone, name string, rows []recordRow, forwarding forwardingSummary, err error) (domainLookup, error) {
 	result := domainLookup{
-		Name: name, zoneForwarding: forwarding.configured, recordRows: rows, Kind: domainKind(forwarding, api.settings.DNS.ForwarderGroups, len(rows) > 0, err),
+		Name: name, zoneForwarding: forwarding.configured, Kind: domainKind(forwarding, api.settings.DNS.ForwarderGroups, len(rows) > 0, err),
 		ViewID: zone.View.ID, Zone: zone.AbsoluteName, ZoneID: zone.ID, Forwarders: forwarding.addresses,
 	}
 	if err != nil {
 		err = fmt.Errorf("读取转发配置失败：%w", err)
 	}
-	for i := range result.recordRows {
-		row := &result.recordRows[i]
+	for i := range rows {
+		row := &rows[i]
 		var value, kind string
 		if host, ok := row.Details.(*dns.HostDetails); ok {
 			addresses, addressErr := api.lookupHostAddresses(ctx, row.ID, host.Addresses)

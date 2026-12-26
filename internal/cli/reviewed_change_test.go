@@ -12,8 +12,10 @@ import (
 	"testing"
 
 	"github.com/gatework/bam-cli/operator"
+	"github.com/gatework/netops/bootstrap"
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/store"
 )
 
 type stagedBAM struct {
@@ -71,10 +73,37 @@ func (s *stagedBAM) serve(t *testing.T, w http.ResponseWriter, r *http.Request) 
 }
 
 func TestStagedBAMConditionalSaveAndReadback(t *testing.T) {
+	testStagedSave(t, false)
+}
+
+func TestStagedBAMPreservesReceiptOnReleaseFailure(t *testing.T) {
+	testStagedSave(t, true)
+}
+
+func testStagedSave(t *testing.T, failRelease bool) {
+	t.Helper()
 	s := &stagedBAM{}
 	s.name.Store("original")
 	s.tag.Store(`"v1"`)
-	config, _ := mockBAM(t, func(w http.ResponseWriter, r *http.Request) { s.serve(t, w, r) })
+	leaseDir := t.TempDir()
+	t.Setenv("GATEWORK_LEASES_DIR", leaseDir)
+	config, _ := mockBAM(t, func(w http.ResponseWriter, r *http.Request) {
+		if failRelease && r.Method == http.MethodPut && !s.race.Load() {
+			// Make the existing lease unreadable only after admitting the write.
+			path := filepath.Join(leaseDir, "leases", store.Name("192.0.2.10")+".json")
+			if err := os.WriteFile(path, []byte("{"), 0600); err != nil {
+				t.Errorf("invalidate test lease: %v", err)
+			}
+		}
+		s.serve(t, w, r)
+	})
+	contents, err := os.ReadFile(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(config, append(contents, []byte("environment: lab\n")...), 0600); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("BAM_CONFIG", config)
 	root := t.TempDir()
 	t.Setenv("GATEWORK_CONFIG_HOME", root)
@@ -137,8 +166,20 @@ func TestStagedBAMConditionalSaveAndReadback(t *testing.T) {
 		s.race.Store(false)
 		var linked string
 		id, state, err := execute(t.Context(), ref, "alice", hash, func(id string) error { linked = id; return nil })
-		if err != nil || id == "" || id != linked || state != "completed" || s.writes.Load() != 1 {
+		if id == "" || id != linked || s.writes.Load() != 1 {
 			t.Fatalf("save %q %q %v writes %d", id, state, err, s.writes.Load())
+		}
+		if failRelease {
+			if err == nil || state != "unconfirmed" {
+				t.Fatalf("missing lease release failure: %q %v", state, err)
+			}
+			layout := bootstrap.Env{App: "bam", Environ: bootstrap.Environ(os.Environ())}
+			receipt, err := os.ReadFile(filepath.Join(layout.ToolDir("lab"), "changes", "attempts", id, "object.json"))
+			if err != nil || !strings.Contains(string(receipt), "object_verified") {
+				t.Fatalf("lost verified receipt: %s %v", receipt, err)
+			}
+		} else if err != nil || state != "completed" {
+			t.Fatalf("save %q %q %v", id, state, err)
 		}
 		code, out, diag = invoke(t, config, "change", "--environment", "lab", "--verify", id)
 		if code != 0 || !strings.Contains(out, `"object":"verified"`) || !strings.Contains(out, `"service_deployment":"requires_operator"`) {

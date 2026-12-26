@@ -16,6 +16,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/gatework/bam"
+	"github.com/gatework/netops/apply"
 	"github.com/gatework/netops/bootstrap"
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/evidence"
@@ -59,7 +60,7 @@ func reviewedChangeCommand(o *options) *cobra.Command {
 
 func (a stagedCommand) run(cmd *cobra.Command, o *options) error {
 	if !a.noDeploy {
-		return errors.New("bam: reviewed object changes require --no-deploy")
+		return invalid("审批变更仅允许保存，请保留 --no-deploy")
 	}
 	ctx := cmd.Context()
 	envName, _ := cmd.Flags().GetString("environment")
@@ -187,7 +188,7 @@ func loadStaged(ctx context.Context, st *store.Store, env, ref string) (stagedPl
 	if err != nil {
 		return p, err
 	}
-	if string(evidence.DigestOf(raw)) != ref || json.Unmarshal(raw, &p) != nil || p.Environment != env || len(p.Devices) == 0 || p.ServiceDeployment != "requires_operator" || !strongTag(p.Version) {
+	if string(evidence.DigestOf(raw)) != ref || json.Unmarshal(raw, &p) != nil || p.Environment != env || len(p.Devices) == 0 || p.ServiceDeployment != "requires_operator" || !bam.IsStrongETag(p.Version) {
 		return p, errors.New("bam: plan identity mismatch")
 	}
 	return p, nil
@@ -204,7 +205,7 @@ func (p *stagedPlan) verify(ctx context.Context, api *session, profile *bootstra
 	return nil
 }
 
-func applyStaged(ctx context.Context, api *session, st *store.Store, layout bootstrap.Env, profile *bootstrap.Environment, p stagedPlan, ref string, ds []device.Device) (string, error) {
+func applyStaged(ctx context.Context, api *session, st *store.Store, layout bootstrap.Env, profile *bootstrap.Environment, p stagedPlan, ref string, ds []device.Device) (id string, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	filestore, err := fileseal.Open(layout.SharedDir(bootstrap.LeaseArea))
@@ -224,7 +225,7 @@ func applyStaged(ctx context.Context, api *session, st *store.Store, layout boot
 	if err != nil {
 		return a.ID, err
 	}
-	defer func() { _ = manager.Release(context.WithoutCancel(ctx), locked) }()
+	defer releaseStaged(ctx, manager, locked, &err)
 	current, err := p.Edit.inspect(ctx, api, profile)
 	if err != nil {
 		return a.ID, err
@@ -252,6 +253,16 @@ func applyStaged(ctx context.Context, api *session, st *store.Store, layout boot
 	return a.ID, errors.Join(err, saveErr)
 }
 
+// Start the release timeout on return, even if the operation was canceled.
+// A release failure leaves the recorded outcome intact.
+func releaseStaged(ctx context.Context, manager *lease.Manager, locked lease.Set, result *error) {
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), apply.DefaultPersistTimeout)
+	defer cancel()
+	if err := manager.Release(cleanup, locked); err != nil {
+		*result = errors.Join(*result, err)
+	}
+}
+
 func (p *stagedPlan) save(ctx context.Context, api *session, ref string) error {
 	coll, err := p.Edit.collection()
 	if err != nil {
@@ -273,6 +284,6 @@ func (p *stagedPlan) save(ctx context.Context, api *session, ref string) error {
 		}
 		doc[p.Field] = p.After
 		return nil
-	}, bam.WithChangeControlComment("net-mcp review "+ref), func(h http.Header) error { h.Set("If-Match", p.Version); return nil })
+	}, bam.WithChangeControlComment("net-mcp review "+ref), bam.WithIfMatch(p.Version))
 	return err
 }

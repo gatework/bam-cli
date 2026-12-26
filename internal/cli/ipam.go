@@ -98,7 +98,15 @@ func ipamCommands(o *options) *cobra.Command {
 
 func addressCommands(o *options) *cobra.Command {
 	root := &cobra.Command{Use: "address", Short: "查询 IP 地址和 MAC 绑定"}
-	root.AddCommand(ipLookupCommand(o, "get"))
+	get := command("get <IPv4>", "查询指定 IPv4 地址", 1, o.registeredAddress)
+	get.PreRunE = func(_ *cobra.Command, args []string) error {
+		if _, err := ipv4(args[0]); err != nil {
+			return ncli.WithIssue(err, "target", "invalid_value")
+		}
+		return nil
+	}
+	get.Flags().BoolVar(&o.detail, "detail", false, "联机查询 IPv4 时，在文本中显示网段利用率和租约详情")
+	root.AddCommand(get)
 	var mac string
 	list := command("list", "列出指定 MAC 关联的 IP 地址", 0, o.operation(func(cmd *cobra.Command, _ []string, api *session) error {
 		return o.getMACAddresses(cmd, api, mac)
@@ -109,29 +117,20 @@ func addressCommands(o *options) *cobra.Command {
 	return root
 }
 
-func ipLookupCommand(o *options, name string) *cobra.Command {
-	use := name + " <ip>"
-	if name == "ip" {
-		use = "ip <IPv4或MAC>"
-	}
-	cmd := command(use, "按 IP 或 MAC 查询地址分配", 1, o.registeredAddress)
-	cmd.Flags().Bool("live", false, "从 BAM 读取登记并保存到环境库")
-	cmd.PreRunE = func(_ *cobra.Command, args []string) error {
-		if _, err := ipv4(args[0]); err != nil {
-			if name != "ip" {
-				return err
-			}
-			if _, err := parseMAC(args[0]); err != nil {
-				return ncli.WithIssue(invalid("请输入有效的 IPv4 或 MAC 地址"), "target", "invalid_value")
-			}
+func ipCommand(o *options) *cobra.Command {
+	cmd := command("ip <IPv4或MAC>", "按 IP 或 MAC 查询地址分配", 1, o.registeredAddress)
+	cmd.Args = func(cmd *cobra.Command, args []string) error {
+		if len(args) > 1 {
+			return invalid("一次查询一个 IP 或 MAC。绑定 MAC 请用 bam ip-assign <IPv4> [MAC]")
 		}
-		return nil
+		return argsCount(1)(cmd, args)
 	}
 	cmd.Example = helpExamples(
 		helpExample{"bam ip 192.0.2.20", "查询地址分配"},
-		helpExample{"bam ip 192.0.2.20 --detail", "查看网段利用率"},
+		helpExample{"bam ip 02:00:00:00:00:20", "查询 MAC 关联的地址"},
+		helpExample{"bam ip 192.0.2.20 --detail", "查看网段利用率和租约"},
 	)
-	cmd.Flags().BoolVar(&o.detail, "detail", false, "显示网段利用率和租约详情")
+	cmd.Flags().BoolVar(&o.detail, "detail", false, "联机查询 IPv4 时，在文本中显示网段利用率和租约详情")
 	return cmd
 }
 
@@ -140,46 +139,68 @@ func (o *options) getMACAddresses(cmd *cobra.Command, api *session, raw string) 
 	if err != nil {
 		return ncli.WithIssue(invalid("请输入有效的 IPv4 或 MAC 地址"), "target", "invalid_value")
 	}
-	ctx := cmd.Context()
+	items, err := api.addressesForMAC(cmd.Context(), mac)
+	return emitCheckedRows(cmd, o, items, err)
+}
+
+func (api *session) addressesForMAC(ctx context.Context, mac ipam.MAC) ([]ipam.Address, error) {
 	client := ipam.New(api.client)
 	configuration := api.settings.BAM.ConfigurationID
 	device, err := client.LookupMAC(ctx, configuration, mac)
 	if errors.Is(err, bam.ErrNotFound) {
-		return emit(cmd, o, []ipam.Address{})
+		return []ipam.Address{}, nil
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if device.ID <= 0 || device.Type != "MACAddress" || device.Address != mac ||
 		device.Configuration.ID != 0 && device.Configuration.ID != configuration {
-		return errors.New("返回的 MAC 资源与所查硬件地址或当前配置不符")
+		return nil, errors.New("返回的 MAC 资源与所查硬件地址或当前配置不符")
 	}
-	return emitIPAMList(cmd, o, client.AddressesForMAC(device.ID).All(ctx, bam.ListOptions{}), func(a ipam.Address) (ipam.Address, error) {
+	rows := client.AddressesForMAC(device.ID).All(ctx, bam.ListOptions{})
+	return checkedRows(rows, func(a ipam.Address) (ipam.Address, error) {
 		if a.ID <= 0 || a.Configuration.ID != 0 && a.Configuration.ID != configuration ||
 			!(a.Type == "IPv4Address" && a.Address.Is4() || a.Type == "IPv6Address" && a.Address.Is6()) {
 			return a, fmt.Errorf("MAC 关联地址 ID %d 的类型、地址或配置不符", a.ID)
+		}
+		// Historic leases may omit the current MAC, and links may carry
+		// only an ID. Any supplied identity must agree with the parent.
+		if link := a.MACAddress; link != nil && (link.ID != 0 && link.ID != device.ID ||
+			link.Type != "" && link.Type != device.Type ||
+			link.Configuration.ID != 0 && link.Configuration.ID != configuration ||
+			link.Address.IsValid() && link.Address != mac) {
+			return a, fmt.Errorf("地址 ID %d 的 MAC 关联与查询目标不符", a.ID)
 		}
 		return a, nil
 	})
 }
 
-// Read commands can report individually verified rows when a later page fails.
-func emitIPAMList[T, R any](cmd *cobra.Command, o *options, rows iter.Seq2[T, error], checked func(T) (R, error)) error {
+// A partial page is useful for diagnostics, but cannot be published as a complete lookup.
+func checkedRows[T, R any](rows iter.Seq2[T, error], check func(T) (R, error)) ([]R, error) {
 	items := []R{}
 	for item, err := range rows {
-		var result R
-		if err == nil {
-			result, err = checked(item)
-		}
 		if err != nil {
-			if len(items) == 0 {
-				return err
-			}
-			return errors.Join(emit(cmd, o, items), err)
+			return items, err
+		}
+		result, err := check(item)
+		if err != nil {
+			return items, err
 		}
 		items = append(items, result)
 	}
-	return emit(cmd, o, items)
+	return items, nil
+}
+
+func emitIPAMList[T, R any](cmd *cobra.Command, o *options, rows iter.Seq2[T, error], check func(T) (R, error)) error {
+	items, err := checkedRows(rows, check)
+	return emitCheckedRows(cmd, o, items, err)
+}
+
+func emitCheckedRows[T any](cmd *cobra.Command, o *options, items []T, err error) error {
+	if err != nil && len(items) == 0 {
+		return err
+	}
+	return errors.Join(emit(cmd, o, items), err)
 }
 
 type addressLookup struct {
@@ -189,25 +210,20 @@ type addressLookup struct {
 	Detail  bool          `json:"-"`
 }
 
-func (o *options) getIPAddress(cmd *cobra.Command, args []string, api *session) error {
-	addr, err := ipv4(args[0])
-	if err != nil {
-		return err
-	}
-	ctx := cmd.Context()
+func (api *session) lookupAddress(ctx context.Context, addr netip.Addr) (addressLookup, error) {
 	network, err := api.networkByIP(ctx, addr)
 	if err != nil {
-		return err
+		return addressLookup{}, err
 	}
 	a, err := api.address(ctx, addr)
 	if err != nil && !errors.Is(err, bam.ErrNotFound) {
-		return err
+		return addressLookup{}, err
 	}
-	result := addressLookup{IP: addr, Network: network, Detail: o.detail}
+	result := addressLookup{IP: addr, Network: network}
 	if err == nil {
 		result.Address = &a
 	}
-	return emit(cmd, o, result)
+	return result, nil
 }
 
 func (api *session) address(ctx context.Context, addr netip.Addr) (ipam.Address, error) {
@@ -294,10 +310,10 @@ func (o *options) networkAction(cmd *cobra.Command, api *session, action string,
 	if err != nil {
 		return err
 	}
-	return o.existingNetwork(cmd, api, client, network, prefix, action, input)
+	return o.existingNetwork(cmd, api, network, prefix, action, input)
 }
 
-func (o *options) existingNetwork(cmd *cobra.Command, api *session, client *ipam.Client, network ipam.Network, prefix netip.Prefix, action string, input networkInput) error {
+func (o *options) existingNetwork(cmd *cobra.Command, api *session, network ipam.Network, prefix netip.Prefix, action string, input networkInput) error {
 	switch action {
 	case "get":
 		return emit(cmd, o, network)
@@ -307,8 +323,8 @@ func (o *options) existingNetwork(cmd *cobra.Command, api *session, client *ipam
 		if slices.Contains(api.settings.IPAM.ProtectedNetworkIDs, network.ID) {
 			return errors.New("该网段受保护，无法删除")
 		}
-		entry := deleteStep("delete_network", network.ID, func(ctx context.Context) error {
-			return client.GlobalNetworks().Delete(ctx, network.ID, o.writeOptions()...)
+		entry := deleteStep("delete_network", network.ID, network, func(ctx context.Context) error {
+			return api.deleteNetwork(ctx, network, o.writeOptions()...)
 		})
 		entry.Detail = network
 		return o.applyDHCP(cmd, api, networkScope(network), entry)
@@ -334,7 +350,7 @@ func (o *options) existingNetwork(cmd *cobra.Command, api *session, client *ipam
 			changes.Gateway = bam.Set(*spec.Gateway)
 		}
 		return o.applyDHCP(cmd, api, networkScope(network), step{Action: "update_network", ObjectID: network.ID, Apply: func(ctx context.Context) (any, error) {
-			return client.GlobalNetworks().Update(ctx, network.ID, changes, o.writeOptions()...)
+			return api.updateNetwork(ctx, network, changes, o.writeOptions()...)
 		}})
 	}
 }

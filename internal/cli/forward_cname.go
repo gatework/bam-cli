@@ -204,7 +204,7 @@ func discoverForwardTasks(cmd *cobra.Command, connection *commandSession, tasks 
 	return expanded, err
 }
 
-func expandManifestForwards(cmd *cobra.Command, o *options, connection *commandSession, tasks []domainTask) []domainTask {
+func expandManifestForwards(cmd *cobra.Command, connection *commandSession, tasks []domainTask) []domainTask {
 	var expanded []domainTask
 	for _, task := range tasks {
 		if task.invalid != nil || task.Action != "forward" || task.Profile != "global" ||
@@ -217,9 +217,6 @@ func expandManifestForwards(cmd *cobra.Command, o *options, connection *commandS
 		} else {
 			rows, err := discoverForwardTasks(cmd, connection, []domainTask{task})
 			if err == nil {
-				err = preflightCNAMEGroup(o, rows, func(task domainTask, opts *options) error { return runDomainTask(cmd, connection, task, opts) })
-			}
-			if err == nil {
 				expanded = append(expanded, rows...)
 				continue
 			}
@@ -228,21 +225,6 @@ func expandManifestForwards(cmd *cobra.Command, o *options, connection *commandS
 		expanded = append(expanded, task)
 	}
 	return expanded
-}
-
-func preflightCNAMEGroup(o *options, tasks []domainTask, run func(domainTask, *options) error) error {
-	if o.dryRun || len(tasks) == 0 || !tasks[0].CNAMEGroup {
-		return nil
-	}
-	preview := *o
-	preview.dryRun = true
-	preview.capture = func(any) {}
-	for _, task := range tasks {
-		if err := run(task, &preview); err != nil {
-			return fmt.Errorf("CNAME 域名 %s 的变更预检失败：%w", task.Name, err)
-		}
-	}
-	return nil
 }
 
 func forwardDNSAddress(iface deployment.Interface) netip.Addr {

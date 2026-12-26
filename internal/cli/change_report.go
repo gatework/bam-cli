@@ -19,6 +19,15 @@ func stepScope(item step) string {
 	if item.ViewID > 0 {
 		fmt.Fprintf(&scope, "，视图 %d", item.ViewID)
 	}
+	if item.ParentZoneID > 0 {
+		fmt.Fprintf(&scope, "，父区域 %d", item.ParentZoneID)
+	}
+	if item.ZoneID > 0 {
+		fmt.Fprintf(&scope, "，区域 %d", item.ZoneID)
+	}
+	if item.TargetID > 0 {
+		fmt.Fprintf(&scope, "，关联目标 %d", item.TargetID)
+	}
 	if item.ObjectID > 0 {
 		fmt.Fprintf(&scope, "，对象 %d", item.ObjectID)
 	}
@@ -38,6 +47,9 @@ func writeChangeReport(w io.Writer, result changeResult) error {
 		}
 	}
 	var report strings.Builder
+	if result.State == "planned" {
+		result.appendScope(&report)
+	}
 	label := map[string]string{
 		"unchanged": "配置已符合预期", "planned": "变更预览", "complete": "变更已完成",
 		"pending": "变更待处理", "not_started": "变更未执行", "partial": "变更部分完成", "rejected": "变更已被拒绝",
@@ -100,7 +112,7 @@ func appendPoolRoleRecovery(report *strings.Builder, steps []step) {
 		}
 	}
 	if len(flags) != 0 {
-		fmt.Fprintf(report, "网段已创建。%s，显式指定以下参数。\n  %s --dry-run\n", advice, strings.Join(flags, " "))
+		fmt.Fprintf(report, "网段已创建。%s，显式指定以下参数。\n  %s\n", advice, strings.Join(flags, " "))
 	}
 }
 

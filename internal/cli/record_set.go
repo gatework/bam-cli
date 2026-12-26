@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -16,6 +15,7 @@ import (
 	"github.com/gatework/bam"
 	"github.com/gatework/bam/dns"
 	"github.com/gatework/bam/ipam"
+	ncli "github.com/gatework/netops/cli"
 )
 
 type recordSet struct {
@@ -29,41 +29,92 @@ type recordSet struct {
 func dnsSetCommand(o *options) *cobra.Command {
 	var input recordSet
 	var ttl int64
-	cmd := &cobra.Command{Use: "dns <域名> [IPv4...]", Short: "设置多值 A 记录或 CNAME"}
-	cmd.Args = func(_ *cobra.Command, args []string) error {
-		if len(args) == 0 {
-			return invalid("请指定要设置的域名及 IPv4 地址或 --cname")
-		}
-		_, err := domain(args[0], true)
-		return err
+	var file string
+	cmd := &cobra.Command{
+		Use:   "dns <域名> [IPv4... | 目标域名]",
+		Short: "查询域名，或设置 A、CNAME 记录",
+		Long: "只给域名时查询记录。加一个或多个 IPv4 地址设置 A 记录，加一个目标域名设置 CNAME。\n" +
+			"一次查询多个域名请用 bam dns lookup。批量变更请用 bam dns -f <文件>。",
 	}
-	cmd.PreRunE = func(cmd *cobra.Command, args []string) error {
-		if cmd.Flags().Changed("cname") && input.cname == "" {
-			return invalid("CNAME 目标不能为空")
-		}
+	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		if cmd.Flags().Changed("ttl") {
 			input.ttl = &ttl
 		}
-		_, err := input.validated(strings.ToLower(strings.TrimSuffix(args[0], ".")), args[1:])
-		return err
+		if cmd.Flags().Changed("file") {
+			return o.dnsFile(cmd, file, args, input)
+		}
+		if len(args) == 0 {
+			return invalid("请指定域名，或用 -f 指定变更文件。运行 bam help dns 查看示例")
+		}
+		if err := validateLookupNames(args[:1]); err != nil {
+			return ncli.WithIssue(err, "domain", "invalid_value")
+		}
+		if len(args) == 1 {
+			if err := checkDNSFlags(cmd, "查询", "ttl", "replace", "override", "external", "apply", "deploy", "wait", "comment", "confirm"); err != nil {
+				return err
+			}
+			return o.directDNS(cmd, args, o.lookupDNS())
+		}
+		if err := checkDNSFlags(cmd, "变更", "offline", "client-matches"); err != nil {
+			return err
+		}
+		addresses, target, err := dnsValues(args[1:])
+		if err != nil {
+			return err
+		}
+		input.cname = target
+		if _, err := input.validated(args[0], addresses); err != nil {
+			return err
+		}
+		return o.dnsOperation(defaultViewGroup, func(cmd *cobra.Command, args []string, api *session, views selectedViews) error {
+			return input.run(cmd, o, api, views.ids, args[0], addresses)
+		})(cmd, args)
 	}
-	cmd.RunE = o.dnsOperation(productionViews, func(cmd *cobra.Command, args []string, api *session, views selectedViews) error {
-		return input.run(cmd, o, api, views.ids, args[0], args[1:])
-	})
 	flags := cmd.Flags()
-	flags.StringVar(&input.cname, "cname", "", "CNAME 的完整目标域名")
-	flags.BoolVar(&input.replace, "replace", false, "以输入值替换同名 IPv4 地址集合")
-	flags.BoolVar(&input.external, "external", false, "目标是外部域名")
-	flags.BoolVar(&input.override, "override", false, "在同名独立区域配置强解析")
-	flags.Int64Var(&ttl, "ttl", 0, "显式设置 TTL 秒数")
-	o.dnsFlags(cmd, false, true)
+	flags.StringVarP(&file, "file", "f", "", "每行填写域名和 IPv4 地址或目标域名，- 表示标准输入")
+	flags.BoolVar(&input.replace, "replace", false, "替换该域名的全部 IPv4 地址")
+	flags.BoolVar(&input.external, "external", false, "将 CNAME 指向外部域名")
+	flags.BoolVar(&input.override, "override", false, "使用同名独立区域强解析")
+	flags.Int64Var(&ttl, "ttl", 0, "设置 TTL 秒数")
+	o.lookupFlags(cmd)
 	o.writeFlags(cmd)
-	o.previewFlag(cmd)
 	cmd.Example = helpExamples(
-		helpExample{"bam dns app.example.com 192.0.2.20 192.0.2.21", "补充两个 A 值"},
-		helpExample{"bam dns alias.example.com --cname app.example.com", "设置 CNAME"},
+		helpExample{"bam dns app.example.com", "查询记录"},
+		helpExample{"bam dns app.example.com 192.0.2.2 192.0.2.3", "预览补充两个 A 值"},
+		helpExample{"bam dns www.example.com app.example.com", "预览 CNAME"},
+		helpExample{"bam dns app.example.com 192.0.2.2 --apply --deploy", "保存并部署"},
+		helpExample{"bam dns -f records.txt", "逐行预览变更"},
 	)
 	return cmd
+}
+
+func checkDNSFlags(cmd *cobra.Command, mode string, names ...string) error {
+	for _, name := range names {
+		if cmd.Flags().Changed(name) {
+			return ncli.WithIssue(invalid(fmt.Sprintf("DNS %s不支持 --%s。运行 bam help dns 查看示例", mode, name)), name, "conflict")
+		}
+	}
+	return nil
+}
+
+// A mistyped numeric address must never become a CNAME.
+func dnsValues(values []string) (addresses []string, cname string, err error) {
+	if len(values) == 1 && strings.Trim(values[0], "0123456789.") != "" {
+		name, err := domain(values[0], false)
+		if err != nil {
+			return nil, "", ncli.WithIssue(invalid("请提供有效的 IPv4 地址或完整的 CNAME 目标域名"), "target", "invalid_value")
+		}
+		return nil, name, nil
+	}
+	if len(values) == 0 {
+		return nil, "", ncli.WithIssue(invalid("请提供 IPv4 地址或 CNAME 目标域名"), "target", "required")
+	}
+	for _, raw := range values {
+		if _, err := ipv4(raw); err != nil {
+			return nil, "", ncli.WithIssue(invalid("请提供一个或多个 IPv4 地址，或单个 CNAME 目标域名。多域名查询请用 bam dns lookup"), "target", "invalid_value")
+		}
+	}
+	return values, "", nil
 }
 
 func (r recordSet) run(cmd *cobra.Command, o *options, api *session, views []int64, raw string, addresses []string) error {
@@ -78,7 +129,7 @@ func (r recordSet) run(cmd *cobra.Command, o *options, api *session, views []int
 	taskOptions := *o
 	taskOptions.dnsRecord = r.summary(name)
 	var preview *recordPreview
-	if o.dryRun && !o.json {
+	if !o.apply && !o.json {
 		preview = &recordPreview{record: taskOptions.dnsRecord, replace: r.replace, explicitTTL: r.ttl != nil}
 		taskOptions.preview = preview
 	}
@@ -122,7 +173,7 @@ func (r recordSet) validated(name string, addresses []string) (recordSet, error)
 		return r, nil
 	}
 	if len(addresses) == 0 || r.external {
-		return r, invalid("请提供 IPv4 地址，或用 --cname 指定目标")
+		return r, invalid("请提供 IPv4 地址。--external 仅用于 CNAME 目标域名")
 	}
 	for _, raw := range addresses {
 		addr, err := ipv4(raw)
@@ -137,7 +188,7 @@ func (r recordSet) validated(name string, addresses []string) (recordSet, error)
 }
 
 func (r recordSet) planView(ctx context.Context, api *session, o *options, view int64, name string) ([]step, error) {
-	zone, err := containingZone(ctx, api.client, view, name)
+	zone, err := api.containingZone(ctx, view, name)
 	if err != nil {
 		return nil, err
 	}
@@ -152,10 +203,22 @@ func (r recordSet) planView(ctx context.Context, api *session, o *options, view 
 	if err != nil {
 		return nil, err
 	}
+	var steps []step
 	if r.cname != "" {
-		return r.planAlias(ctx, api, o, zone, name, rows)
+		steps, err = r.planAlias(ctx, api, o, zone, name, rows)
+	} else {
+		steps, err = r.planA(ctx, api, o, &zone, name, rows)
 	}
-	return r.planA(ctx, api, o, &zone, name, rows)
+	setStepZone(steps, zone.ID)
+	return steps, err
+}
+
+func setStepZone(steps []step, zoneID int64) {
+	for i := range steps {
+		if steps[i].ZoneID == 0 {
+			steps[i].ZoneID = zoneID
+		}
+	}
 }
 
 func (r recordSet) planUnderForwarding(ctx context.Context, api *session, o *options, parent dns.Zone, name string) ([]step, error) {
@@ -306,7 +369,14 @@ func (r recordSet) planHost(ctx context.Context, api *session, o *options, zone 
 	if !changes.Addresses.IsSet() && !metadata.TTL.IsSet() {
 		return nil, nil
 	}
-	return []step{updateRecordStep(api, o, zone, name, *host, wanted, changes)}, nil
+	// Keep the relationship read during planning for the last check before PUT.
+	expected := *host
+	if details, ok := host.Details.(*dns.HostDetails); ok {
+		expected.Details = &dns.HostDetails{ReverseRecord: details.ReverseRecord, Addresses: linked}
+	}
+	update := updateRecordStep(api, o, zone, name, expected, wanted, changes)
+	update.Destructive = slices.ContainsFunc(existing, func(addr netip.Addr) bool { return !slices.Contains(wanted, addr) })
+	return []step{update}, nil
 }
 
 func (r recordSet) planGenericA(api *session, o *options, zone *dns.Zone, name string, rows []dns.Record) ([]step, error) {
@@ -333,10 +403,12 @@ func (r recordSet) planGenericA(api *session, o *options, zone *dns.Zone, name s
 		if r.preview != nil {
 			r.preview.before = r.preview.before.with(addr.String(), row.TTL, row.ID)
 		}
-		if r.replace && !slices.Contains(r.addresses, addr) || seen[addr] {
-			removals = append(removals, deleteStep("delete_record", row.ID, func(ctx context.Context) error {
+		if r.replace && (!slices.Contains(r.addresses, addr) || seen[addr]) {
+			remove := deleteStep("delete_record", row.ID, row, func(ctx context.Context) error {
 				return api.deleteRecord(ctx, *zone, row, o.writeOptions())
-			}))
+			})
+			remove.Detail = recordRemovalDetail(row)
+			removals = append(removals, remove)
 			continue
 		}
 		seen[addr] = true
@@ -375,51 +447,8 @@ func recordWriteOptions(o *options, zone *dns.Zone, name string) []bam.WriteOpti
 
 func createRecordStep(api *session, o *options, zone *dns.Zone, name string, spec dns.RecordSpec) step {
 	return step{Action: "create_record", Detail: spec, Apply: func(ctx context.Context) (any, error) {
-		return createDNSRecord(ctx, api.client, o, *zone, name, spec)
+		return api.createDNSRecord(ctx, o, *zone, name, spec)
 	}}
-}
-
-func createDNSRecord(ctx context.Context, client *bam.Client, o *options, zone dns.Zone, name string, spec dns.RecordSpec) (dns.Record, error) {
-	options := recordWriteOptions(o, &zone, name)
-	if _, ok := spec.(dns.HostRecordSpec); ok {
-		options = append(options, bam.WriteHeader("x-bcn-auto-create-network", "false"))
-	}
-	if !sameName(zone.AbsoluteName, name) {
-		record, err := dns.New(client).Records(zone.ID).Create(ctx, spec, options...)
-		return verifyCreatedRecord(record, name, err)
-	}
-	raw, err := spec.MarshalJSON()
-	if err != nil {
-		return dns.Record{}, err
-	}
-	// A relative name takes precedence on BAM 9.6. Use the explicit absolute
-	// owner alongside the apex header, matching the appliance's record model.
-	var document bam.Document
-	if err := json.Unmarshal(raw, &document); err != nil {
-		return dns.Record{}, fmt.Errorf("读取 DNS 记录参数失败：%w", err)
-	}
-	delete(document, "name")
-	if err := document.Set("absoluteName", name); err != nil {
-		return dns.Record{}, err
-	}
-	var kind string
-	if err := json.Unmarshal(document["type"], &kind); err != nil {
-		return dns.Record{}, fmt.Errorf("读取 DNS 记录类型失败：%w", err)
-	}
-	records := bam.ChildCollection[dns.Record](client, "zones", zone.ID, "resourceRecords")
-	record, err := records.Create(ctx, document, options...)
-	if err == nil && record.Type != kind {
-		return record, fmt.Errorf("BAM 返回的记录类型 %q 与请求的 %q 不符，请核对记录 ID %d", record.Type, kind, record.ID)
-	}
-	return verifyCreatedRecord(record, name, err)
-}
-
-func verifyCreatedRecord(record dns.Record, name string, err error) (dns.Record, error) {
-	owner := recordAbsoluteName(record)
-	if err == nil && (record.ID <= 0 || !sameName(owner, name)) {
-		err = fmt.Errorf("BAM 返回的记录名 %q 与请求的 %q 不符，请核对记录 ID %d", owner, name, record.ID)
-	}
-	return record, err
 }
 
 func recordAbsoluteName(record dns.Record) string {
@@ -430,7 +459,7 @@ func recordAbsoluteName(record dns.Record) string {
 }
 
 func updateRecordStep(api *session, o *options, zone *dns.Zone, name string, record dns.Record, detail any, changes dns.RecordChanges) step {
-	return step{Action: "update_record", ObjectID: record.ID, Detail: detail, Apply: func(ctx context.Context) (any, error) {
+	return step{Action: "update_record", ObjectID: record.ID, Before: record, Detail: detail, Apply: func(ctx context.Context) (any, error) {
 		options := recordWriteOptions(o, zone, name)
 		if _, ok := changes.(dns.HostChanges); ok {
 			options = append(options, bam.WriteHeader("x-bcn-auto-create-network", "false"))

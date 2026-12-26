@@ -73,7 +73,7 @@ func mockDNSScope(t *testing.T, lastViewConfiguration int) (string, *scopeBAM) {
 	config := fmt.Sprintf(`bam: {url: %s, configuration_id: 1, ca_file: server.pem, username: operator}
 dns:
   default_view: 10
-  view_groups: {production: [13, 10, 12, 11, 14], one: [12], '7': [11]}
+  view_groups: {default: [13, 10, 12, 11, 14], one: [12], '7': [11]}
   forward_profiles: {local: {primary: 102}, global: {primary: 103}}
 `, endpoint)
 	if err := os.WriteFile(path, []byte(config), 0o600); err != nil {
@@ -89,15 +89,15 @@ func TestDailyDNSScope(t *testing.T) {
 		flags []string
 		want  []int64
 	}{
-		{"production", nil, []int64{13, 10, 12, 11, 14}},
+		{"default", nil, []int64{13, 10, 12, 11, 14}},
 		{"view", []string{"--view=11"}, []int64{11}},
 		{"named group", []string{"--view-group=one"}, []int64{12}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			for _, args := range [][]string{
 				{"dns", "lookup", "app.example.test"},
-				{"dns", "app.example.test", "192.0.2.2", "--dry-run", "--no-deploy"},
-				{"forward", "new.example.test", "--dry-run", "--no-deploy"},
+				{"dns", "app.example.test", "192.0.2.2"},
+				{"dns-forward", "new.example.test"},
 			} {
 				code, out, errText := invoke(t, path, append(args, tt.flags...)...)
 				if code != 0 {
@@ -140,16 +140,16 @@ func TestDailyDNSScope(t *testing.T) {
 	}
 }
 
-func TestRootDNSScopeKeepsSingleViewRecordJSON(t *testing.T) {
+func TestDailyDNSQueryHasStableShape(t *testing.T) {
 	path, bam := mockDNSScope(t, 1)
 	for _, tt := range []struct {
 		args []string
 		raw  bool
 		want int64
 	}{
-		{[]string{"app.example.test"}, false, 5},
-		{[]string{"app.example.test", "--view-group=one"}, false, 1},
-		{[]string{"--view=12", "app.example.test"}, true, 1},
+		{[]string{"dns", "app.example.test"}, false, 5},
+		{[]string{"dns", "app.example.test", "--view-group=one"}, false, 1},
+		{[]string{"dns", "--view=12", "app.example.test"}, false, 1},
 		{[]string{"dns", "record", "list", "app.example.test"}, true, 1},
 	} {
 		bam.viewReads.Store(0)
@@ -182,9 +182,9 @@ func TestInvalidDNSScopeStopsBeforeBAM(t *testing.T) {
 		{"--view=0", "--view-group=production"}, {"--view=12", "--view-group="},
 	} {
 		for _, args := range [][]string{
-			{"app.example.test"}, {"dns", "lookup", "app.example.test"},
-			{"dns", "app.example.test", "192.0.2.2", "--no-deploy"},
-			{"forward", "app.example.test", "--profile", "global"},
+			{"dns", "app.example.test"}, {"dns", "lookup", "app.example.test"},
+			{"dns", "app.example.test", "192.0.2.2", "--apply"},
+			{"dns-forward", "app.example.test", "--profile", "global"},
 		} {
 			code, out, errs := invoke(t, path, append(args, flags...)...)
 			if code != 2 || out != "" || errs == "" || bam.requests.Load() != 0 {
@@ -196,8 +196,8 @@ func TestInvalidDNSScopeStopsBeforeBAM(t *testing.T) {
 
 func TestDNSScopePreflightsLaterViewBeforeWrites(t *testing.T) {
 	path, bam := mockDNSScope(t, 2)
-	for _, args := range [][]string{{"dns", "app.example.test", "192.0.2.2"}, {"forward", "new.example.test"}} {
-		code, out, errs := invokeHuman(t, path, append(args, "--no-deploy")...)
+	for _, args := range [][]string{{"dns", "app.example.test", "192.0.2.2"}, {"dns-forward", "new.example.test"}} {
+		code, out, errs := invokeHuman(t, path, append(args, "--apply")...)
 		if code != 1 || !strings.Contains(errs, "14") || !strings.Contains(errs, "Configuration") || bam.writes.Load() != 0 {
 			t.Fatalf("%v: exit %d, writes %d, %s %s", args, code, bam.writes.Load(), out, errs)
 		}
@@ -222,7 +222,7 @@ func TestManifestDNSScopeIsolatedPerTask(t *testing.T) {
 	if err := os.WriteFile(file, []byte(manifest.String()), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	code, out, errs := invoke(t, path, "batch", file, "--dry-run", "--no-deploy")
+	code, out, errs := invoke(t, path, "batch", "-f", file)
 	var rows []struct {
 		State  string `json:"state"`
 		Result struct {
@@ -256,7 +256,7 @@ func TestManifestDNSScopeUsesDailyDefaults(t *testing.T) {
 	if err := os.WriteFile(file, []byte(manifest), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	code, out, errs := invoke(t, path, "batch", file, "--dry-run", "--no-deploy")
+	code, out, errs := invoke(t, path, "batch", "-f", file)
 	if code != 0 {
 		t.Fatalf("exit %d, %s %s", code, out, errs)
 	}

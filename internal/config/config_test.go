@@ -70,11 +70,11 @@ func TestLoadKeepsProxyKnownHostsSeparate(t *testing.T) {
 	check("strict", true)
 }
 
-func TestExplicitHTTPEndpoint(t *testing.T) {
+func TestRejectPlaintextEndpoint(t *testing.T) {
 	t.Parallel()
-	settings, err := decode([]byte("bam: {url: 'http://192.0.2.10/api/v2', configuration_id: 1}"))
-	if err != nil || settings.BAM.URL != "http://192.0.2.10/api/v2" {
-		t.Fatalf("无法加载显式 HTTP 地址，错误 %v", err)
+	_, err := decode([]byte("bam: {url: 'http://192.0.2.10/api/v2', configuration_id: 1}"))
+	if err == nil {
+		t.Fatal("accepted plaintext BAM endpoint")
 	}
 }
 
@@ -136,5 +136,39 @@ func TestHostKeyPathsBeforeCreation(t *testing.T) {
 				t.Fatalf("same=%t, err=%v", same, err)
 			}
 		})
+	}
+}
+
+func TestNamedEnvironmentNeverFallsBackToDefault(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("GATEWORK_CONFIG_HOME", dir)
+	t.Setenv("BAM_CONFIG", "")
+	root := filepath.Join(dir, "bam.yml")
+	target := filepath.Join(dir, "environments", "lab", "bam.yml")
+	if err := os.MkdirAll(filepath.Dir(target), 0700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(path, body string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(root, "bam: {url: https://default.example.test}")
+	if _, path, err := LoadEnvironment(t.Context(), "", "lab"); err == nil || path != target {
+		t.Fatalf("missing lab file: %q %v", path, err)
+	}
+	write(target, "bam: {url: https://lab.example.test}")
+	s, _, err := LoadEnvironment(t.Context(), "", "lab")
+	if err != nil || s.Environment != "lab" || s.BAM.URL != "https://lab.example.test" {
+		t.Fatalf("selected wrong settings: %+v %v", s, err)
+	}
+	t.Setenv("BAM_CONFIG", root)
+	if _, _, err := LoadEnvironment(t.Context(), "", "lab"); err == nil {
+		t.Fatal("default selected via BAM_CONFIG")
+	}
+	write(target, "environment: another\nbam: {url: https://another.example.test}")
+	if _, _, err := LoadEnvironment(t.Context(), target, "lab"); err == nil {
+		t.Fatal("mismatched scope accepted")
 	}
 }

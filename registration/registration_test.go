@@ -45,3 +45,37 @@ func TestCurrentRegistrationSurvivesPublicExport(t *testing.T) {
 		}
 	}
 }
+
+func TestRegistrationPublishesOnlyMatchingPublicAllocations(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "lab.sqlite")
+	const mac = "02:00:00:00:00:20"
+	l := registration.Lookup{
+		Server: "https://bam.example", Subject: mac, ConfigurationID: 1, ObservedAt: time.Now(),
+		Addresses: []registration.Address{
+			{Address: "192.0.2.1", State: "DHCP_FREE", Name: "机房 1"},
+			{Address: "192.0.2.2", MAC: mac, State: "DHCP_RESERVED", Name: "https://example.test/private"},
+		},
+	}
+	saved, err := registration.Save(ctx, path, "lab", l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Addresses[1].Name != "" || l.Addresses[1].Name == "" || saved.Addresses[0].Name != "机房 1" {
+		t.Errorf("public result or original input changed: saved=%+v original=%+v", saved, l)
+	}
+	l.Addresses[1].MAC = "02:00:00:00:00:21"
+	l.ObservedAt = l.ObservedAt.Add(time.Second)
+	if _, err := registration.Save(ctx, path, "lab", l); err == nil {
+		t.Error("accepted wrong MAC")
+	}
+	l.Subject = "192.0.2.99"
+	if _, err := registration.Save(ctx, path, "lab", l); err == nil {
+		t.Error("accepted wrong IP")
+	}
+	rows, err := registration.Read(ctx, path, mac)
+	if err != nil || len(rows) != 1 || rows[0].ID != saved.ID || len(rows[0].Addresses) != 2 || rows[0].Addresses[1].Name != "" {
+		t.Fatalf("bad public lookup: %+v %v", rows, err)
+	}
+}

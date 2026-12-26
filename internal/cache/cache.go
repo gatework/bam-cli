@@ -38,7 +38,7 @@ type Request struct {
 	KnownHosts   string        `json:"known_hosts,omitempty"`
 	HostTimeout  time.Duration `json:"host_timeout"`
 	IsProxy      bool          `json:"is_proxy,omitempty"`
-	DryRun       bool          `json:"dry_run"`
+	Apply        bool          `json:"apply"`
 }
 
 // Result records the evidence observed on one cache server.
@@ -138,7 +138,7 @@ func (r Result) matches(request Request) bool {
 	switch r.State {
 	case "flushed", "planned":
 		eligible := r.HA == "active" || r.HA == "no_resources"
-		return eligible && (r.State == "planned") == request.DryRun && r.Reason == ""
+		return eligible && (r.State == "flushed") == request.Apply && r.Reason == ""
 	case "skipped":
 		return r.Reason == "" && (r.HA == "inactive" || r.HA == "standby" || r.HA == "passive")
 	case "failed", "unconfirmed":
@@ -180,7 +180,7 @@ func ValidateAuthentication(username, identityFile string, password secret.Secre
 		return errors.New("请在 bam.yml 中设置 ssh.username")
 	}
 	if identityFile == "" && password.Empty() {
-		return errors.New("缺少 SSH 凭据，请设置 BAM_SSH_PASSWORD，或配置 ssh.identity_file 或 ssh.password")
+		return errors.New("缺少 SSH 凭据，请设置 BAM_SSH_PASSWORD，或配置 ssh.identity_file")
 	}
 	return nil
 }
@@ -200,7 +200,7 @@ func openSession(ctx context.Context, r Request) (*expect.Session, string) {
 		return nil, err.Error()
 	}
 	policy := sshtransport.Strict
-	if r.IsProxy {
+	if r.IsProxy && r.Apply {
 		policy = sshtransport.Replace
 	}
 	dialer, err := sshtransport.New(sshtransport.Options{
@@ -209,7 +209,7 @@ func openSession(ctx context.Context, r Request) (*expect.Session, string) {
 	if err != nil {
 		return nil, "invalid SSH settings"
 	}
-	stream, err := dialer.Dial(ctx, target, auth, transport.Window{Width: 256})
+	conn, err := dialer.Dial(ctx, target, auth, transport.Window{Width: 256})
 	if err != nil {
 		reason := "SSH connection or authentication failed"
 		if e, ok := errors.AsType[*failure.Error](err); ok {
@@ -225,7 +225,7 @@ func openSession(ctx context.Context, r Request) (*expect.Session, string) {
 		}
 		return nil, reason
 	}
-	return commandSession(stream)
+	return commandSession(conn.Stream)
 }
 
 func commandSession(stream io.ReadWriteCloser) (*expect.Session, string) {
@@ -251,7 +251,7 @@ func runSession(ctx context.Context, r Request, session *expect.Session) Result 
 	result.HA = haState(output)
 	switch result.HA {
 	case "active", "no_resources":
-		if r.DryRun {
+		if !r.Apply {
 			result.State = "planned"
 			return result
 		}

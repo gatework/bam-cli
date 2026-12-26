@@ -100,16 +100,18 @@ func (api *session) readResolverInterfaces(ctx context.Context) ([]deployment.In
 			if err != nil {
 				return nil, err
 			}
-			if entry.Role == "" || entry.Role == "SERVICE" {
-				if !seen[entry.ID] {
-					item, err := api.interfaceByID(ctx, entry.ID)
-					if err != nil {
-						return nil, err
-					}
-					seen[entry.ID] = true
-					result = append(result, item)
-				}
+			if entry.Role != "" && entry.Role != "SERVICE" {
+				continue
 			}
+			if seen[entry.ID] {
+				continue
+			}
+			item, err := api.interfaceByID(ctx, entry.ID)
+			if err != nil {
+				return nil, err
+			}
+			seen[entry.ID] = true
+			result = append(result, item)
 		}
 	}
 	if len(result) == 0 {

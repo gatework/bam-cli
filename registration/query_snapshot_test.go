@@ -34,3 +34,29 @@ func TestQuerySnapshotScopeAndPublicFields(t *testing.T) {
 		}
 	}
 }
+
+func TestReadQueryRechecksOlderSnapshots(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "lab.sqlite")
+	q := registration.QueryScope{Server: "https://example.test", ConfigurationID: 1, ViewDigest: strings.Repeat("a", 64), Operation: "bam.dns.lookup", QueryDigest: strings.Repeat("b", 64)}
+	ctx := t.Context()
+	full, err := registration.SaveQuery(ctx, path, "lab", q, []any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := registration.SaveQuery(ctx, path, "lab", q, nil); err == nil {
+		t.Error("published null query")
+	}
+	db, err := environment.OpenDomainWriter(ctx, path, "lab")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.ExecContext(ctx, `UPDATE bam_query_snapshots SET result_json=?`, `[{"id":7,"type":"TXT","value":"private","note":"private","name":"https://example.test/private"}]`)
+	if err = errors.Join(err, db.Close()); err != nil {
+		t.Fatal(err)
+	}
+	shot, err := registration.ReadQuery(ctx, path, q)
+	if err != nil || shot.ID != full.ID || strings.Contains(string(shot.Data), "private") || !strings.Contains(string(shot.Data), `"id":7`) {
+		t.Fatalf("replayed untrusted content %s: %v", shot.Data, err)
+	}
+}

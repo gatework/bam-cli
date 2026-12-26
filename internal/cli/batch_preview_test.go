@@ -8,14 +8,14 @@ import (
 	"testing"
 )
 
-func TestDNSAndBatchPreviewDetailRequiresDryRun(t *testing.T) {
+func TestRemovedExecutionFlagsRejectedBeforeIO(t *testing.T) {
 	path, bam := mockDNSScope(t, 1)
 	for _, args := range [][]string{
-		{"dns", "app.example.test", "192.0.2.2"},
-		{"batch", "unused.yml", "--dry-run=false"},
+		{"dns", "app.example.test", "192.0.2.2", "--no-deploy"},
+		{"batch", "-f", "unused.yml", "--dry-run=false"},
 	} {
 		code, out, errs := invokeHuman(t, path, append(args, "--detail")...)
-		if code != 2 || out != "" || !strings.Contains(errs, "--dry-run") || bam.requests.Load() != 0 {
+		if code != 2 || out != "" || !strings.Contains(errs, "--apply") || bam.requests.Load() != 0 {
 			t.Errorf("%v: exit %d, requests %d, stdout %s, stderr %s", args, code, bam.requests.Load(), out, errs)
 		}
 	}
@@ -32,7 +32,7 @@ func TestBatchAndDirectRecordSharePreview(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, detail := range []bool{false, true} {
-		flags := []string{"--dry-run", "--no-deploy"}
+		flags := []string{}
 		if detail {
 			flags = append(flags, "--detail")
 		}
@@ -41,11 +41,12 @@ func TestBatchAndDirectRecordSharePreview(t *testing.T) {
 		if code != 0 || errs != "" || !strings.Contains(direct, "192.0.2.1") || !strings.Contains(direct, "192.0.2.2") {
 			t.Fatalf("direct: exit %d, stdout %s, stderr %s", code, direct, errs)
 		}
-		body, _, ok := strings.Cut(direct, "执行时仅写入 BAM")
+		_, body, _ := strings.Cut(direct, "\n")
+		body, _, ok := strings.Cut(body, "执行时仅写入 BAM")
 		if !ok {
 			t.Fatalf("missing deployment mode: %s", direct)
 		}
-		code, out, _ := invokeHuman(t, path, slices.Concat([]string{"batch", file}, flags)...)
+		code, out, _ := invokeHuman(t, path, slices.Concat([]string{"batch", "-f", file}, flags)...)
 		if code != 1 || !strings.Contains(out, "bad.example.test") || !strings.Contains(out, "参数有误") ||
 			!strings.Contains(out, strings.TrimSpace(body)) || strings.Count(out, "执行时仅写入 BAM") != 1 {
 			t.Errorf("batch: exit %d, stdout %s; direct preview %s", code, out, direct)
@@ -67,7 +68,7 @@ func TestBatchPreviewListsDeploymentAfterRecords(t *testing.T) {
 	if err := os.WriteFile(file, []byte(manifest), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	code, out, errs := invokeHuman(t, path, "batch", file, "--dry-run")
+	code, out, errs := invokeHuman(t, path, "batch", "-f", file, "--deploy")
 	if code != 0 || errs != "" || bam.writes.Load() != 0 || strings.Count(out, "resolver-a") != 1 ||
 		!strings.Contains(out, "192.0.2.3") || !strings.Contains(out, "配置已一致") ||
 		strings.Index(out, "resolver-a") < strings.Index(out, "配置已一致") {
@@ -86,7 +87,7 @@ func TestBatchPreviewExplainsSequentialReplacements(t *testing.T) {
 	if err := os.WriteFile(file, []byte(manifest), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	code, out, errs := invokeHuman(t, path, "batch", file, "--dry-run", "--no-deploy")
+	code, out, errs := invokeHuman(t, path, "batch", "-f", file)
 	if code != 0 || errs != "" || bam.writes.Load() != 0 || strings.Count(out, "单项预览") != 1 ||
 		!strings.Contains(out, "3. 单项预览") || !strings.Contains(out, "第 1 项") || !strings.Contains(out, "重新读取") {
 		t.Fatalf("exit %d, stdout %s, stderr %s", code, out, errs)
@@ -96,7 +97,7 @@ func TestBatchPreviewExplainsSequentialReplacements(t *testing.T) {
 func TestPreviewIdentifiesNewRecordsInExecutionOrder(t *testing.T) {
 	path, _ := mockDNSScope(t, 1)
 	code, out, errs := invokeHuman(t, path, "dns", "app.example.test", "192.0.2.99", "192.0.2.55",
-		"--view=12", "--replace", "--dry-run", "--no-deploy", "--detail")
+		"--view=12", "--replace", "--detail")
 	first := strings.Index(out, "新建 DNS 记录 · A 192.0.2.99")
 	second := strings.Index(out, "新建 DNS 记录 · A 192.0.2.55")
 	if code != 0 || errs != "" || first < 0 || second <= first || strings.Index(out, "删除 DNS 记录") <= second {
@@ -110,8 +111,8 @@ func TestNoopPreviewWithNoDeployDoesNotAnnounceWrites(t *testing.T) {
 	if err := os.WriteFile(file, []byte("tasks:\n  - {action: record, name: app.example.test, addresses: [192.0.2.1]}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, args := range [][]string{{"dns", "app.example.test", "192.0.2.1"}, {"batch", file}} {
-		code, out, errs := invokeHuman(t, path, append(args, "--dry-run", "--no-deploy")...)
+	for _, args := range [][]string{{"dns", "app.example.test", "192.0.2.1"}, {"batch", "-f", file}} {
+		code, out, errs := invokeHuman(t, path, args...)
 		if code != 0 || errs != "" || !strings.Contains(out, "一致") || strings.Contains(out, "执行时仅写入 BAM") ||
 			bam.writes.Load() != 0 {
 			t.Errorf("%v: exit %d, stdout %s, stderr %s", args, code, out, errs)

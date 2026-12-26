@@ -26,6 +26,7 @@ func newForwardOutput(cmd *cobra.Command, o *options, profile string) *forwardOu
 
 func (f *forwardOutput) report(cmd *cobra.Command, rows []domainTaskResult, detail bool, failure error) error {
 	var b strings.Builder
+	appendBatchScope(&b, rows)
 	var deployments []deploymentResult
 	unchanged := !slices.ContainsFunc(rows, func(r domainTaskResult) bool { return r.State != "unchanged" })
 	for _, row := range rows {

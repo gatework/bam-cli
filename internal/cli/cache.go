@@ -16,20 +16,14 @@ import (
 	"github.com/gatework/netops/secret"
 )
 
-func cacheCommands(o *options) *cobra.Command {
-	root := &cobra.Command{Use: "cache", Short: "刷新 DNS 缓存"}
-	root.AddCommand(flushCommand(o))
-	return root
-}
-
 func flushCommand(o *options) *cobra.Command {
 	var hosts []string
 	var file string
 	var timeout time.Duration
-	var dryRun bool
-	flush := &cobra.Command{Use: "flush <fqdn>...", Short: "刷新一个或多个指定域名的 DNS 缓存"}
+
+	flush := &cobra.Command{Use: "dns-flush <域名>...", Short: "刷新一个或多个指定域名的 DNS 缓存"}
 	flush.RunE = func(cmd *cobra.Command, args []string) error {
-		names, err := domainInputs(args, file)
+		names, err := o.domainInputs(cmd, args, file)
 		if err != nil {
 			return err
 		}
@@ -51,7 +45,7 @@ func flushCommand(o *options) *cobra.Command {
 			}
 			settings.SSH.HostTimeout = timeout
 		}
-		run, err := o.cacheOperation(cmd, settings.SSH, hosts, dryRun)
+		run, err := o.cacheOperation(cmd, settings.SSH, hosts)
 		if err != nil {
 			return err
 		}
@@ -64,19 +58,19 @@ func flushCommand(o *options) *cobra.Command {
 	}
 	flush.Long = "刷新指定域名在 BDDS 上的 DNS 缓存。默认使用配置中的服务器。每个域名单独检查 HA 状态并记录结果。"
 	flush.Example = helpExamples(
-		helpExample{"bam flush app.example.com", "刷新单个域名"},
-		helpExample{"bam flush app.example.com api.example.com", "刷新多个域名"},
-		helpExample{"bam flush --file domains.txt --dry-run", "预检域名清单"},
+		helpExample{"bam dns-flush app.example.com", "刷新单个域名"},
+		helpExample{"bam dns-flush app.example.com api.example.com", "刷新多个域名"},
+		helpExample{"bam dns-flush --file domains.txt", "预检域名清单"},
 	)
 	flags := flush.Flags()
 	flags.StringVarP(&file, "file", "f", "", "从文本文件读取域名，每行一个，支持空行和 # 注释")
 	flags.StringArrayVar(&hosts, "server", nil, "指定缓存服务器，支持主机名、IP 或主机:端口，可多次指定")
 	flags.DurationVar(&timeout, "host-timeout", 0, "单台服务器在每个域名上的总超时，包含 SSH 连接与命令执行")
-	flags.BoolVar(&dryRun, "dry-run", false, "仅检查 HA 状态和目标范围")
+	flags.BoolVar(&o.apply, "apply", false, "执行刷新，默认仅检查 HA 状态和目标范围")
 	return flush
 }
 
-func (o *options) cacheOperation(cmd *cobra.Command, settings config.SSH, hosts []string, dryRun bool) (func(string, *options) error, error) {
+func (o *options) cacheOperation(cmd *cobra.Command, settings config.SSH, hosts []string) (func(string, *options) error, error) {
 	if len(hosts) == 0 {
 		hosts = settings.Hosts
 	}
@@ -93,7 +87,7 @@ func (o *options) cacheOperation(cmd *cobra.Command, settings config.SSH, hosts 
 	}
 	return func(name string, taskOpts *options) error {
 		request := cache.Request{
-			Name: name, DryRun: dryRun, Username: settings.Username,
+			Name: name, Apply: taskOpts.apply, Username: settings.Username,
 			IdentityFile: settings.IdentityFile, HostTimeout: settings.HostTimeout,
 		}
 		return taskOpts.flushHosts(cmd, request, password, targets)
@@ -158,7 +152,7 @@ func (o *options) flushHosts(cmd *cobra.Command, request cache.Request, password
 		results = append(results, result)
 	}
 	counts := countCacheResults(results)
-	if o.capture != nil && counts.complete() {
+	if o.task != nil && counts.complete() {
 		// The batch handles its own interruption after recording this completed domain.
 		return emit(cmd, o, results)
 	}
@@ -166,7 +160,7 @@ func (o *options) flushHosts(cmd *cobra.Command, request cache.Request, password
 	if err == nil && !counts.complete() {
 		err = errors.New("缓存操作未全部完成，请查看各服务器的结果")
 	}
-	if o.json || o.capture != nil {
+	if o.json || o.task != nil {
 		return errors.Join(emit(cmd, o, results), err)
 	}
 	return deploymentOutcome(writeCacheReport(cmd.OutOrStdout(), request, results, counts), err, false)
@@ -174,11 +168,8 @@ func (o *options) flushHosts(cmd *cobra.Command, request cache.Request, password
 
 func (o *options) cachePassword(cmd *cobra.Command, settings config.SSH) (secret.Secret, error) {
 	password := secret.New(os.Getenv("BAM_SSH_PASSWORD"))
-	if password.Empty() {
-		password = settings.Password.Secret
-		if password.Empty() && o.batchPassword != nil {
-			password = *o.batchPassword
-		}
+	if password.Empty() && o.batchPassword != nil {
+		password = *o.batchPassword
 	}
 	err := cache.ValidateAuthentication(settings.Username, settings.IdentityFile, password)
 	if err == nil {
@@ -186,7 +177,7 @@ func (o *options) cachePassword(cmd *cobra.Command, settings config.SSH) (secret
 	}
 	input, inputOK := cmd.InOrStdin().(*os.File)
 	output, outputOK := cmd.ErrOrStderr().(*os.File)
-	if settings.Username == "" || o.json || o.quiet || !inputOK || !outputOK ||
+	if settings.Username == "" || o.noInput || o.json || o.quiet || !inputOK || !outputOK ||
 		!term.IsTerminal(int(input.Fd())) || !term.IsTerminal(int(output.Fd())) {
 		return password, usageError{err}
 	}

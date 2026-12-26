@@ -3,12 +3,11 @@ package cli
 import (
 	"context"
 	"io"
-	"slices"
 	"strings"
 
-	op "github.com/gatework/netops/operator"
-
 	"github.com/spf13/cobra"
+
+	op "github.com/gatework/netops/operator"
 )
 
 // OperatorCommands returns a fresh command tree for operation discovery.
@@ -19,49 +18,58 @@ func RunOperation(ctx context.Context, args []string, out, errOut io.Writer) int
 	return runWithInput(ctx, args, out, errOut, strings.NewReader(""), true)
 }
 
-// QueryRoutes declares the native and linked BAM query and refresh forms.
+func addressRoute() op.Route {
+	return op.Route{Path: "ip", Operands: "target", Flags: "detail"}
+}
+
+func dnsLookupRoute() op.Route {
+	return op.Route{Path: "dns.lookup", Operands: "target", Tail: "targets", Flags: "detail view view-group client-matches"}
+}
+
+func refreshRoute(route op.Route) op.Route {
+	route.Action, route.Effect = "refresh", "collect"
+	return route
+}
+
+// snapshotRoutes is the common list of cacheable native commands, linked
+// queries and their scope flags. Address registration has its own storage.
+func snapshotRoutes() []op.Route {
+	return []op.Route{
+		{Path: "ipam.address.list", Flags: "mac", Required: "mac"},
+		{Path: "ipam.network.get", Operands: "network"},
+		{Path: "ipam.network.list"},
+		{Path: "dhcp.range.get", Operands: "id", Flags: "network"},
+		{Path: "dhcp.range.list", Flags: "network", Required: "network"},
+		{Path: "dhcp.reservation.get", Operands: "ip"},
+		{Path: "dhcp.reservation.list", Flags: "network", Required: "network"},
+		{Path: "dns.blacklist.get", Operands: "domain", Flags: "policy-id"},
+		{Path: "dns.blacklist.list", Flags: "policy-id"},
+		{Path: "dns-forward.get", Operands: "domain", Flags: "view view-group"},
+		{Path: "dns.override.get", Operands: "domain", Flags: "view view-group"},
+		{Path: "dns.zone.get", Operands: "domain", Flags: "view"},
+		{Path: "dns.zone.list", Flags: "view"},
+		{Path: "dns.record.get", Operands: "id", Flags: "view zone", Required: "zone"},
+		{Path: "dns.record.list", Tail: "targets", Flags: "view zone detail"},
+		{Path: "deploy.status", Operands: "task"},
+		{Path: "dhcp-pool", Operands: "network"},
+		dnsLookupRoute(),
+		{Path: "bdds", Flags: "detail"},
+	}
+}
+
+// QueryRoutes declares native and linked BAM query and refresh forms.
+// netops binds --offline to read routes. A refresh uses the native online
+// default, and neither transport accepts a caller-selected mode.
 func QueryRoutes() []op.Route {
-	routes := []op.Route{
-		{Path: "ipam.address.get", Effect: "read", Operands: "target"},
-		{Path: "ipam.address.list", Effect: "collect", Flags: "mac", Required: "mac"},
-		{Path: "ipam.network.get", Effect: "collect", Operands: "network"},
-		{Path: "ipam.network.list", Effect: "collect"},
-		{Path: "dhcp.range.get", Effect: "collect", Operands: "id", Flags: "network"},
-		{Path: "dhcp.range.list", Effect: "collect", Flags: "network", Required: "network"},
-		{Path: "dhcp.reservation.get", Effect: "collect", Operands: "ip"},
-		{Path: "dhcp.reservation.list", Effect: "collect", Flags: "network", Required: "network"},
-		{Path: "dns.blacklist.get", Effect: "collect", Operands: "domain", Flags: "policy-id"},
-		{Path: "dns.blacklist.list", Effect: "collect", Flags: "policy-id"},
-		{Path: "dns.forward.get", Effect: "collect", Operands: "domain", Flags: "view view-group"},
-		{Path: "dns.override.get", Effect: "collect", Operands: "domain", Flags: "view view-group"},
-		{Path: "dns.zone.get", Effect: "collect", Operands: "domain", Flags: "view"},
-		{Path: "dns.zone.list", Effect: "collect", Flags: "view"},
-		{Path: "dns.record.get", Effect: "collect", Operands: "id", Flags: "view zone"},
-		{Path: "dns.record.list", Effect: "collect", Flags: "view zone"},
-		{Path: "deploy.status", Effect: "collect", Operands: "task"},
-		{Path: "dhcp-pool.show", Effect: "collect", Operands: "network"},
-		{Path: "dhcp-pool", Effect: "collect", Operands: "network"},
+	linked := []op.Route{
 		{Path: "config.show", Effect: "read"},
 		{Path: "config.check", Effect: "read"},
-		{Path: "ip", Effect: "collect", Action: "refresh", Operands: "target", Flags: "detail", Fixed: []string{"--live"}},
-		{Path: "ip", Effect: "read", Operands: "target", Flags: "detail"},
-		{Path: "dns.lookup", Effect: "collect", Operands: "target", Tail: "targets", Flags: "detail view view-group client-matches"},
-		{Path: "bdds", Effect: "collect"},
-		{Path: "", Effect: "collect", Action: "lookup", Operands: "target", Tail: "targets", Flags: "detail view view-group client-matches"},
+		{Path: "ipam.address.get", Effect: "read", Operands: "target", Flags: "detail"},
 	}
-	var linked []op.Route
+	routes := append(snapshotRoutes(), addressRoute())
 	for _, route := range routes {
-		if route.Effect == "collect" && route.Path != "ip" {
-			read := route
-			read.Effect = "read"
-			linked = append(linked, read)
-			if route.Action != "" {
-				route.Action += "."
-			}
-			route.Action += "refresh"
-			route.Fixed = append(slices.Clone(route.Fixed), "--live")
-		}
-		linked = append(linked, route)
+		route.Effect = "read"
+		linked = append(linked, route, refreshRoute(route))
 	}
 	return linked
 }

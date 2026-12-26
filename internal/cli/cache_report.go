@@ -93,7 +93,7 @@ func writeCacheReport(w io.Writer, request cache.Request, results []cache.Result
 	var report strings.Builder
 	action := "DNS 缓存刷新"
 	success := "已刷新"
-	if request.DryRun {
+	if !request.Apply {
 		action, success = "DNS 缓存刷新预检", "可刷新"
 	}
 	fmt.Fprintf(&report, "%s  %s\n", action, request.Name)

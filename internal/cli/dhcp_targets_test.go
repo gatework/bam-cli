@@ -161,7 +161,7 @@ func TestDHCPRangeAndGatewayPreflight(t *testing.T) {
 				"GET /networks/61/deploymentOptions": resourcePage(routers),
 			}
 			path, calls := mockDHCPTargets(t, reads, "")
-			code, out, errs := invokeHuman(t, path, append(tc.args, "--no-deploy")...)
+			code, out, errs := invokeHuman(t, path, append(tc.args, "--apply")...)
 			if writes := writeCalls(calls()); code == 0 || !strings.Contains(errs, tc.wanted) || len(writes) != 0 {
 				t.Errorf("exit %d, writes %v, result %s, stderr %s", code, writes, out, errs)
 			}
@@ -207,7 +207,11 @@ func TestDHCPRechecksGloballyAddressedItems(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path, calls := mockDHCPTargets(t, tc.reads, "")
-			code, out, errs := invoke(t, path, append(tc.args, "--no-deploy")...)
+			args := append(slices.Clone(tc.args), "--apply")
+			if slices.Contains(args, "delete") {
+				args = confirmed(t, path, args...)
+			}
+			code, out, errs := invoke(t, path, args...)
 			if writes := writeCalls(calls()); code != 1 || len(writes) != 0 || !strings.Contains(out, `"state":"not_started"`) {
 				t.Errorf("exit %d, writes %v, result %s, stderr %s", code, writes, out, errs)
 			}
@@ -245,7 +249,7 @@ func TestDHCPWritesUseEffectiveNetworkRoles(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path, requests := mockDHCPTargets(t, tc.reads, tc.reject)
-			preview, out, errs := invoke(t, path, append(slices.Clone(tc.args), "--dry-run")...)
+			preview, out, errs := invoke(t, path, append(slices.Clone(tc.args), "--deploy")...)
 			var plan struct {
 				State   string
 				Servers []int64 `json:"deployment_servers"`
@@ -258,7 +262,11 @@ func TestDHCPWritesUseEffectiveNetworkRoles(t *testing.T) {
 				t.Errorf("preview: servers %v, requests %v", plan.Servers, requests())
 			}
 
-			code, out, errs := invoke(t, path, tc.args...)
+			args := append(slices.Clone(tc.args), "--apply", "--deploy")
+			if slices.Contains(args, "delete") {
+				args = confirmed(t, path, args...)
+			}
+			code, out, errs := invoke(t, path, args...)
 			var change struct {
 				State       string
 				Deployments []dhcpDeploymentRow
@@ -335,7 +343,11 @@ func TestDHCPPreflightBlocksUnconfirmedTargets(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path, requests := mockDHCPTargets(t, tc.reads, "")
-			for _, args := range [][]string{append(slices.Clone(tc.args), "--dry-run"), tc.args} {
+			preview := slices.Clone(tc.args)
+			if preview[0] != "deploy" {
+				preview = append(preview, "--deploy")
+			}
+			for _, args := range [][]string{preview, append(slices.Clone(preview), "--apply")} {
 				code, out, errs := invoke(t, path, args...)
 				if writes := writeCalls(requests()); code != 1 || errs == "" || len(writes) != 0 {
 					t.Errorf("%v: exit %d, writes %v, result %s, errors %s", args, code, writes, out, errs)
@@ -347,7 +359,7 @@ func TestDHCPPreflightBlocksUnconfirmedTargets(t *testing.T) {
 
 func TestDHCPNoDeployBypassesRoleDiscovery(t *testing.T) {
 	path, requests := mockDHCPTargets(t, map[string]string{"GET /networks": resourcePage(), "GET /blocks": resourcePage()}, "")
-	code, out, errs := invoke(t, path, "dhcp-pool", "add", dhcpCIDR, "--no-deploy")
+	code, out, errs := invoke(t, path, "dhcp-pool", "add", dhcpCIDR, "--apply")
 	calls := requests()
 	want := []string{"POST /configurations/1/blocks", "POST /blocks/5/networks", "POST /networks/61/deploymentOptions", "POST /networks/61/deploymentOptions", "POST /networks/61/ranges"}
 	writes := writeCalls(calls)
@@ -422,7 +434,7 @@ func TestDHCPRejectsInconsistentRoleEvidence(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path, requests := mockDHCPTargets(t, tc.reads, "")
-			code, out, errs := invokeHuman(t, path, "ipam", "network", "update", dhcpCIDR, "--name", "office")
+			code, out, errs := invokeHuman(t, path, "ipam", "network", "update", dhcpCIDR, "--name", "office", "--apply", "--deploy")
 			hasReason := slices.ContainsFunc(tc.reasons, func(word string) bool { return strings.Contains(errs, word) })
 			if writes := writeCalls(requests()); code != 1 || len(writes) != 0 || !strings.Contains(errs, dhcpCIDR) || !hasReason {
 				t.Fatalf("exit %d, writes %v, result %s, errors %s", code, writes, out, errs)
@@ -439,8 +451,8 @@ func TestManualDeploymentTargets(t *testing.T) {
 		service string
 	}{
 		{"dhcp by network", []string{"deploy", "dhcp", "--network", dhcpCIDR}, []int64{201, 202}, "DHCPv4"},
-		{"submit dhcp by network", []string{"deploy", "submit", "dhcp", "--network", dhcpCIDR}, []int64{201, 202}, "DHCPv4"},
-		{"submit dhcp by server", []string{"deploy", "submit", "dhcp", "--server-id", "202", "--server-id", "202"}, []int64{202}, "DHCPv4"},
+
+		{"submit dhcp by server", []string{"deploy", "dhcp", "--server-id", "202", "--server-id", "202"}, []int64{202}, "DHCPv4"},
 		{"dns uses the default view", []string{"deploy", "dns"}, []int64{200}, "DNS"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -448,8 +460,9 @@ func TestManualDeploymentTargets(t *testing.T) {
 			for _, preview := range []bool{true, false} {
 				args, wantState := tc.args, "QUEUED"
 				if preview {
-					args = append(slices.Clone(args), "--dry-run")
 					wantState = "planned"
+				} else {
+					args = append(slices.Clone(args), "--apply")
 				}
 				code, out, errs := invoke(t, path, args...)
 				var rows []dhcpDeploymentRow
@@ -485,12 +498,12 @@ func TestManualDeploymentTargets(t *testing.T) {
 
 func TestManualDHCPRejectsInvalidTargetSelection(t *testing.T) {
 	for _, args := range [][]string{
-		{"deploy", "dhcp"}, {"deploy", "submit", "dhcp"},
+		{"deploy", "dhcp"}, {"deploy", "dhcp"},
 		{"deploy", "dhcp", "--network", "bad"},
 		{"deploy", "dhcp", "--network", "2001:db8::/64"},
 		{"deploy", "dhcp", "--server-id", "0"},
 		{"deploy", "dhcp", "--server-id", "201", "--network", dhcpCIDR},
-		{"deploy", "submit", "dns", "--network", dhcpCIDR},
+		{"deploy", "dns", "--network", dhcpCIDR},
 	} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			path, requests := mockDHCPTargets(t, nil, "")

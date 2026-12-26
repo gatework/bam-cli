@@ -43,7 +43,7 @@ func TestPoolServerReusesTheAssignedInterfaceOnAMultihomedBDDS(t *testing.T) {
 			reads := poolServerInventory()
 			reads["GET /configurations/1/servers"] = resourcePage(device, poolServerB)
 			path, calls := mockDHCPTargets(t, reads, "")
-			code, out, errs := invokeHuman(t, path, "dhcp-pool", "update", dhcpCIDR, "--server", tc.selector, "--dry-run")
+			code, out, errs := invokeHuman(t, path, "dhcp-pool", "update", dhcpCIDR, "--server", tc.selector, "--deploy")
 			if code != tc.code || code == 1 && !strings.Contains(errs, "接口") || len(writeCalls(calls())) != 0 {
 				t.Errorf("selector %s, exit %d, stdout %s, stderr %s", tc.selector, code, out, errs)
 			}
@@ -66,7 +66,7 @@ func TestPoolServerPreviewNamesRoleAndInterface(t *testing.T) {
 	} {
 		t.Run(tc.selector, func(t *testing.T) {
 			path, calls := mockDHCPTargets(t, reads, "")
-			args := []string{"dhcp-pool", "add", dhcpCIDR, "--server", tc.selector, "--dns", "203.0.113.53", "--dry-run"}
+			args := []string{"dhcp-pool", "add", dhcpCIDR, "--server", tc.selector, "--dns", "203.0.113.53", "--deploy"}
 			code, out, errs := invokeHuman(t, path, args...)
 			if code != 0 || errs != "" {
 				t.Fatalf("preview exit %d, stdout %s, stderr %s", code, out, errs)
@@ -95,7 +95,7 @@ func TestPoolServerPreviewRejectsStaleInventory(t *testing.T) {
 	reads["GET /blocks/4/deploymentRoles"] = resourcePage()
 	reads["GET /interfaces/101"] = strings.Replace(poolServerInterface, "198.51.100.42", "198.51.100.72", 1)
 	path, calls := mockDHCPTargets(t, reads, "")
-	code, out, errs := invokeHuman(t, path, "dhcp-pool", "update", dhcpCIDR, "--server", "198.51.100.42", "--dry-run")
+	code, out, errs := invokeHuman(t, path, "dhcp-pool", "update", dhcpCIDR, "--server", "198.51.100.42", "--deploy")
 	if code != 1 || out != "" || !strings.Contains(errs, "接口") || len(writeCalls(calls())) != 0 {
 		t.Fatalf("exit %d, requests %v, result %s, stderr %s", code, calls(), out, errs)
 	}
@@ -110,9 +110,9 @@ func TestPoolServerCreatesPrimaryOnSelectedNetwork(t *testing.T) {
 		want         []string
 		state        string
 	}{
-		{"new network and pool", "add", nil, slices.Concat(newNetworkWrites, []string{poolServerDeploy}), "submitted"},
-		{"new network without deployment", "add", []string{"--no-deploy"}, newNetworkWrites, "complete"},
-		{"existing pool with only server specified", "update", nil, []string{poolRolePost, poolServerDeploy}, "submitted"},
+		{"new network and pool", "add", []string{"--apply", "--deploy"}, slices.Concat(newNetworkWrites, []string{poolServerDeploy}), "submitted"},
+		{"new network without deployment", "add", []string{"--apply"}, newNetworkWrites, "complete"},
+		{"existing pool with only server specified", "update", []string{"--apply", "--deploy"}, []string{poolRolePost, poolServerDeploy}, "submitted"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path, calls := mockPoolRoleWrites(t, tc.action == "update", "", 0)
@@ -133,7 +133,7 @@ func TestPoolServerCreatesPrimaryOnSelectedNetwork(t *testing.T) {
 					t.Errorf("deployment does not identify the selected server and submitted task: %+v", result.Deployments)
 				}
 			} else if len(result.Deployments) != 0 {
-				t.Errorf("--no-deploy reported deployments %+v", result.Deployments)
+				t.Errorf("save-only reported deployments %+v", result.Deployments)
 			}
 		})
 	}
@@ -148,7 +148,7 @@ func TestPoolServerKeepsEffectiveRole(t *testing.T) {
 		{"role already in effect", "unchanged", nil, nil, ""},
 		{"single server primary with an unmarked interface", "unchanged", nil, nil, resourcePage(poolServerInterface)},
 		{"range change deploys to both peers", "submitted",
-			[]string{"--start", "192.0.2.10", "--end", "192.0.2.23"},
+			[]string{"--start", "192.0.2.10", "--end", "192.0.2.23", "--apply", "--deploy"},
 			[]string{"PUT /ranges/62", "POST /servers/201/deployments DHCPv4", "POST /servers/202/deployments DHCPv4"}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -215,7 +215,7 @@ func TestPoolServerRejectsConflictingOrUnresolvedSelection(t *testing.T) {
 			maps.Copy(reads, tc.overrides)
 			path, calls := mockDHCPTargets(t, reads, "")
 			args := []string{"dhcp-pool", "update", dhcpCIDR, "--server", tc.selector, "--start", "192.0.2.10", "--end", "192.0.2.23"}
-			for _, flags := range [][]string{nil, {"--no-deploy"}} {
+			for _, flags := range [][]string{nil, {"--apply"}} {
 				code, out, errs := invoke(t, path, slices.Concat(args, flags)...)
 				if writes := writeCalls(calls()); code != 1 || errs == "" || len(writes) != 0 {
 					t.Errorf("%v: exit %d, writes %v, stdout %s, stderr %s", flags, code, writes, out, errs)
@@ -229,7 +229,7 @@ func TestPoolServerPreflightRequiresPermissionToReadInventoryAndRoles(t *testing
 	for _, route := range []string{"GET /configurations/1/servers", "GET /blocks/5/deploymentRoles"} {
 		t.Run(route, func(t *testing.T) {
 			path, calls := mockPoolRoleWrites(t, false, route, http.StatusForbidden)
-			code, out, errs := invoke(t, path, "dhcp-pool", "add", dhcpCIDR, "--server", "dhcp-a", "--no-deploy")
+			code, out, errs := invoke(t, path, "dhcp-pool", "add", dhcpCIDR, "--server", "dhcp-a", "--apply")
 			if got := calls(); code != 1 || errs == "" || !slices.Contains(got, route) || len(writeCalls(got)) != 0 {
 				t.Errorf("exit %d, requests %v, stdout %s, stderr %s", code, got, out, errs)
 			}
@@ -242,13 +242,13 @@ func TestPoolServerMissingRoleExplainsChoicesBeforeWriting(t *testing.T) {
 		"GET /networks":                 resourcePage(),
 		"GET /blocks/4/deploymentRoles": resourcePage(),
 	}, "")
-	for _, flags := range [][]string{nil, {"--dry-run"}} {
+	for _, flags := range [][]string{{"--apply", "--deploy"}, {"--deploy"}} {
 		args := slices.Concat([]string{"dhcp-pool", "add", dhcpCIDR}, flags)
 		code, out, errs := invokeHuman(t, path, args...)
 		if writes := writeCalls(calls()); code != 1 || len(writes) != 0 {
 			t.Fatalf("%v: exit %d, writes %v, stdout %s, stderr %s", flags, code, writes, out, errs)
 		}
-		for _, choice := range []string{"bam bdds", "--server", "--no-deploy"} {
+		for _, choice := range []string{"bam bdds", "--server", "--apply"} {
 			if !strings.Contains(errs, choice) {
 				t.Errorf("%v: missing %q in error %q", flags, choice, errs)
 			}
@@ -278,7 +278,7 @@ func TestPoolServerRechecksRoleAfterNetworkCreation(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path, calls := mockPoolRoleWrites(t, false, tc.failRoute, tc.status, tc.afterCreate)
-			code, out, errs := invoke(t, path, "dhcp-pool", "add", dhcpCIDR, "--server", "dhcp-a")
+			code, out, errs := invoke(t, path, "dhcp-pool", "add", dhcpCIDR, "--server", "dhcp-a", "--apply", "--deploy")
 			if writes := writeCalls(calls()); !slices.Equal(writes, []string{"POST /blocks/5/networks"}) {
 				t.Errorf("writes after role change %v", writes)
 			}
@@ -303,8 +303,8 @@ func TestPoolServerRechecksRoleAfterNetworkCreation(t *testing.T) {
 
 func TestPoolServerNotStartedRoleKeepsRecoveryOptions(t *testing.T) {
 	path, calls := mockPoolRoleWrites(t, false, "GET /networks/61/deploymentRoles", http.StatusForbidden)
-	code, out, errs := invokeHuman(t, path, "dhcp-pool", "add", dhcpCIDR, "--server", "dhcp-a")
-	if code != 1 || !strings.Contains(out, "尚未提交") || !strings.Contains(out, "--gateway 192.0.2.254 --dns 10.250.101.243 --dry-run") ||
+	code, out, errs := invokeHuman(t, path, "dhcp-pool", "add", dhcpCIDR, "--server", "dhcp-a", "--apply", "--deploy")
+	if code != 1 || !strings.Contains(out, "尚未提交") || !strings.Contains(out, "--gateway 192.0.2.254 --dns 10.250.101.243") ||
 		!slices.Equal(writeCalls(calls()), []string{"POST /blocks/5/networks"}) {
 		t.Fatalf("exit %d, requests %v, stdout %s, stderr %s", code, calls(), out, errs)
 	}
@@ -328,7 +328,7 @@ func TestPoolServerMismatchedRoleResponseStopsDeployment(t *testing.T) {
 				reads[readBack] = tc.storedInterfaces
 			}
 			path, calls := mockDHCPTargets(t, reads, "")
-			code, out, errs := invoke(t, path, "dhcp-pool", "add", dhcpCIDR, "--server", "dhcp-a")
+			code, out, errs := invoke(t, path, "dhcp-pool", "add", dhcpCIDR, "--server", "dhcp-a", "--apply", "--deploy")
 			if tc.storedInterfaces != "" && !slices.Contains(calls(), readBack) {
 				t.Errorf("stored role interfaces were not checked: %v", calls())
 			}
@@ -368,7 +368,7 @@ func TestPoolServerFailedRoleStopsPoolAndDeployment(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path, calls := mockPoolRoleWrites(t, false, poolRolePost, tc.status)
-			code, out, errs := invoke(t, path, "dhcp-pool", "add", dhcpCIDR, "--server", "dhcp-a")
+			code, out, errs := invoke(t, path, "dhcp-pool", "add", dhcpCIDR, "--server", "dhcp-a", "--apply", "--deploy")
 			var change struct {
 				State string
 				Steps []struct {

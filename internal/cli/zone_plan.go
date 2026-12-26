@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -22,11 +23,15 @@ func (api *session) inspectChildren(ctx context.Context, zone dns.Zone, seen map
 		return data, errors.New("DNS 区域层级包含无效或重复的 ID")
 	}
 	seen[zone.ID] = true
-	dnsClient := dns.New(api.client)
 	var err error
-	data.Records, err = collect(dnsClient.Records(zone.ID).All(ctx, bam.ListOptions{}))
+	data.Records, err = api.zoneRecords(ctx, zone, bam.Filter{}, func(dns.Record) bool { return true })
 	if err != nil {
 		return data, err
+	}
+	for _, record := range data.Records {
+		if err := api.removalLinks(ctx, record); err != nil {
+			return data, err
+		}
 	}
 	data.Roles, err = api.zoneRoles(ctx, zone)
 	if err != nil {
@@ -51,6 +56,9 @@ func (api *session) inspectChildren(ctx context.Context, zone dns.Zone, seen map
 	}
 	for child, err := range bam.ChildCollection[dns.Zone](api.client, "zones", zone.ID, "zones").All(ctx, bam.ListOptions{}) {
 		if err != nil {
+			return data, err
+		}
+		if err := api.checkZoneScope(child, zone.View.ID); err != nil {
 			return data, err
 		}
 		if child.View.ID != zone.View.ID {
@@ -84,7 +92,7 @@ func (api *session) planRoles(o *options, zone *dns.Zone, existing []zoneRole, d
 		if role.Type == dns.RolePrimary && hasRoleAtOtherInterface(additions, role) {
 			continue
 		}
-		steps = append(steps, deleteStep("delete_zone_role", role.ID, func(ctx context.Context) error {
+		steps = append(steps, deleteStep("delete_zone_role", role.ID, role, func(ctx context.Context) error {
 			return api.deleteZoneRole(ctx, *zone, role, o.writeOptions())
 		}))
 	}
@@ -113,11 +121,19 @@ func (api *session) checkZoneIdentity(current, selected dns.Zone) error {
 }
 
 // BAM addresses existing zones globally, including during a forced rebuild.
-func (api *session) deleteZone(ctx context.Context, zone dns.Zone, options []bam.WriteOption) error {
+func (api *session) deleteZone(ctx context.Context, expected zoneInspection, options []bam.WriteOption) error {
+	zone := expected.Zone
 	zones := bam.NewCollection[dns.Zone](api.client, "zones")
 	current, err := zones.Get(ctx, zone.ID)
 	if err == nil {
 		err = api.checkZoneIdentity(current, zone)
+	}
+	if err == nil {
+		var actual zoneInspection
+		actual, err = api.inspectZone(ctx, zone)
+		if err == nil && !reflect.DeepEqual(actual, expected) {
+			err = errors.New("区域内的资源已变化，请重新预览删除范围")
+		}
 	}
 	if err != nil {
 		return workflow.VerificationError{BeforeWrite: true, Err: err}
@@ -177,7 +193,7 @@ func checkRoleShape(roles []zoneRole, forward bool) error {
 	for _, role := range roles {
 		if len(role.Interfaces) != 1 || role.Interfaces[0].ID <= 0 || seen[role.Interfaces[0].ID] ||
 			role.Interfaces[0].Role != "" && role.Interfaces[0].Role != "SERVICE" {
-			return errors.New("当前区域包含自定义角色关联，如需重建，请先用 --force --dry-run 查看影响范围")
+			return errors.New("当前区域包含自定义角色关联，如需重建，请先用 --force 查看影响范围")
 		}
 		seen[role.Interfaces[0].ID] = true
 		switch role.Type { //nolint:exhaustive // Other role types belong to custom zones.
@@ -187,11 +203,11 @@ func checkRoleShape(roles []zoneRole, forward bool) error {
 			forwarding++
 		case dns.RoleSecondary:
 		default:
-			return errors.New("当前区域包含自定义角色，如需重建，请先用 --force --dry-run 查看影响范围")
+			return errors.New("当前区域包含自定义角色，如需重建，请先用 --force 查看影响范围")
 		}
 	}
 	if primary > 1 || !forward && forwarding > 0 {
-		return errors.New("当前区域角色与目标配置冲突，如需重建，请先用 --force --dry-run 查看影响范围")
+		return errors.New("当前区域角色与目标配置冲突，如需重建，请先用 --force 查看影响范围")
 	}
 	return nil
 }

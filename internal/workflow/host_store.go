@@ -55,13 +55,13 @@ func RunHost(ctx context.Context, root string, req HostRequest, resume string, o
 	}
 	if ip := opts.ConfirmedIP; ip.IsValid() {
 		if req.IP.IsValid() || e.run.Address.ID != 0 || !e.run.Allocation.uncertain() {
-			return e.run, errors.New("bam: --confirmed-ip only applies to an unknown --next allocation")
+			return e.run, errors.New("bam: --confirmed-ip only applies to an unknown automatic allocation")
 		}
 		if !ip.Is4() || !req.Network.Contains(ip) {
 			return e.run, errors.New("bam: confirmed IPv4 address outside the original network")
 		}
 	}
-	if err = e.inspect(ctx, req); err != nil || !opts.Apply {
+	if err = e.inspect(ctx, req); err != nil || !opts.Apply || e.run.Verified {
 		return e.run, err
 	}
 	e.save = func(ctx context.Context, r HostRun) error {
@@ -107,6 +107,9 @@ func (e *hostExecution) load(ctx context.Context, st *store.Store, index string,
 	if err != nil {
 		return err
 	}
+	if prior.Request.Name != req.Name || prior.Request.Network != req.Network {
+		return errors.New("bam: host owner index does not match the requested name and network")
+	}
 	if resume == "" {
 		if !prior.Verified || prior.unresolvedDeployment() {
 			e.run = prior
@@ -133,7 +136,47 @@ func readHostRun(ctx context.Context, st *store.Store, id, scope string) (HostRu
 	if r.ID != id || r.Request.Scope != scope || a.Plan != hostDigest(r.Request) || len(r.Request.Views) == 0 || len(r.Request.Views) != len(r.Records) {
 		return HostRun{}, errors.New("bam: execution does not match the selected environment or configuration")
 	}
+	if !r.validAllocation() {
+		return HostRun{}, errors.New("bam: incomplete allocation receipt, verify the recorded address before resuming")
+	}
+	for i := range r.Records {
+		if !r.Records[i].validReceipt(r.Request.Views[i], r.Address.ID, r.Verified) {
+			return HostRun{}, fmt.Errorf("bam: incomplete host record receipt for view %d", r.Request.Views[i])
+		}
+	}
 	return r, nil
+}
+
+// An absent identity or write state must not turn a past dispatch into a new one.
+func (r HostRun) validAllocation() bool {
+	if r.NetworkID <= 0 {
+		return false
+	}
+	switch r.Allocation.State {
+	case "submitted", "reused", "verified":
+		return r.Address.ID > 0 && r.Request.Network.Contains(r.Address.IP) &&
+			(!r.Request.IP.IsValid() || r.Request.IP == r.Address.IP)
+	case "planned", "not_started", "write_intent", "pending", "unconfirmed", "rejected":
+		return !r.Verified && r.Address.ID == 0 && r.Address.IP == r.Request.IP
+	default:
+		return false
+	}
+}
+
+func (v *HostView) validReceipt(view, address int64, verified bool) bool {
+	if v.ViewID != view || v.ZoneID <= 0 || verified && v.Write.State != "verified" {
+		return false
+	}
+	switch v.Write.State {
+	case "verified":
+		return address > 0 && v.RecordID > 0
+	case "planned":
+		return true
+	case "not_started", "write_intent", "pending", "unconfirmed", "rejected", "submitted":
+		return address > 0
+	default:
+		return false
+	}
 }
 
 func hostPath(id string) string { return filepath.Join("attempts", id, "host.json") }

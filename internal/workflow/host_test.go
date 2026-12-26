@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"path/filepath"
 	"sync"
 	"testing"
 
 	"github.com/gatework/bam-cli/internal/workflow"
+	"github.com/gatework/netops/store"
 )
 
 type hostLab struct {
@@ -15,6 +17,8 @@ type hostLab struct {
 	allocated, associated    bool
 	allocations, attachments int
 	loseReply                bool
+	stopAfterAllocation      bool
+	cancelAfterAllocation    context.CancelFunc
 }
 
 var labIP = workflow.HostIP{ID: 91, IP: netip.MustParseAddr("192.0.2.8")}
@@ -27,6 +31,9 @@ func (*hostLab) Network(context.Context, workflow.HostRequest) (int64, error) { 
 func (lab *hostLab) View(_ context.Context, _ workflow.HostRequest, id int64) (workflow.HostView, error) {
 	lab.mu.Lock()
 	defer lab.mu.Unlock()
+	if lab.allocated && lab.stopAfterAllocation {
+		return workflow.HostView{}, context.Canceled
+	}
 	v := workflow.HostView{ViewID: id, ZoneID: 11}
 	if lab.associated {
 		v.RecordID = 21
@@ -50,6 +57,9 @@ func (lab *hostLab) Allocate(context.Context, workflow.HostRequest, int64) (work
 	defer lab.mu.Unlock()
 	lab.allocations++
 	lab.allocated = true
+	if lab.cancelAfterAllocation != nil {
+		lab.cancelAfterAllocation()
+	}
 	return labIP, nil
 }
 func (lab *hostLab) Attach(context.Context, workflow.HostRequest, workflow.HostView, workflow.HostIP) (int64, error) {
@@ -100,5 +110,61 @@ func TestHostResumeReconcilesLostRecordReceipt(t *testing.T) {
 	resumed, err := workflow.RunHost(t.Context(), root, labRequest(), first.ID, opts, lab, nil)
 	if err != nil || !resumed.Verified || resumed.Records[0].RecordID != 21 || lab.allocations != 1 || lab.attachments != 1 {
 		t.Fatalf("resume=%+v err=%v allocations=%d attachments=%d", resumed, err, lab.allocations, lab.attachments)
+	}
+}
+
+func TestHostCancellationPersistsAllocation(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	root := t.TempDir()
+	lab := &hostLab{cancelAfterAllocation: cancel}
+	opts := workflow.HostOptions{Apply: true}
+	first, err := workflow.RunHost(ctx, root, labRequest(), "", opts, lab, nil)
+	if !errors.Is(err, context.Canceled) || first.ID == "" || lab.allocations != 1 || lab.attachments != 0 {
+		t.Fatalf("expected cancellation after the one allocation, got %+v, %v", first, err)
+	}
+	resumed, err := workflow.RunHost(t.Context(), root, labRequest(), first.ID, opts, lab, nil)
+	if err != nil || !resumed.Verified || resumed.Address != labIP || lab.allocations != 1 || lab.attachments != 1 {
+		t.Fatalf("resumed=%+v err=%v allocations=%d attachments=%d", resumed, err, lab.allocations, lab.attachments)
+	}
+}
+
+func TestHostResumeRejectsIncompleteReceipt(t *testing.T) {
+	t.Parallel()
+	for _, missing := range []string{"address", "record write state"} {
+		t.Run(missing, func(t *testing.T) {
+			t.Parallel()
+			lab := &hostLab{stopAfterAllocation: missing == "address", loseReply: missing != "address"}
+			root := t.TempDir()
+			opts := workflow.HostOptions{Apply: true}
+			first, err := workflow.RunHost(t.Context(), root, labRequest(), "", opts, lab, nil)
+			if !errors.Is(err, context.Canceled) || first.ID == "" || first.Address.ID == 0 {
+				t.Fatalf("expected an interrupted allocation, got %+v, %v", first, err)
+			}
+			st, err := store.OpenExisting(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join("attempts", first.ID, "host.json")
+			var saved workflow.HostRun
+			if err := st.ReadJSON(t.Context(), path, 1<<20, &saved); err != nil {
+				t.Fatal(err)
+			}
+			if missing == "address" {
+				saved.Address = workflow.HostIP{}
+			} else {
+				saved.Records[0].Write = workflow.HostWrite{}
+			}
+			if _, err := st.WriteJSON(t.Context(), path, saved); err != nil {
+				t.Fatal(err)
+			}
+			lab.stopAfterAllocation, lab.associated, lab.loseReply = false, false, false
+			before := lab.attachments
+			_, err = workflow.RunHost(t.Context(), root, labRequest(), first.ID, opts, lab, nil)
+			if err == nil || lab.allocations != 1 || lab.attachments != before {
+				t.Fatalf("incomplete receipt replayed: allocations=%d attachments=%d err=%v", lab.allocations, lab.attachments, err)
+			}
+		})
 	}
 }

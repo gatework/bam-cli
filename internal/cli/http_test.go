@@ -34,7 +34,7 @@ func mockBAM(t *testing.T, handler http.HandlerFunc) (string, string) {
 	if err := os.WriteFile(ca, pemData, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	config := fmt.Sprintf("bam: {url: %s, configuration_id: 1, ca_file: server.pem}\ndns:\n  default_view: 10\n  view_groups: {site: [10, 11, 12, 13, 14]}\n  primary_interfaces: {10: 101, 11: 101, 12: 101, 13: 101, 14: 101}\nipam: {protected_network_ids: [60]}\n", server.URL)
+	config := fmt.Sprintf("bam: {url: %s, configuration_id: 1, ca_file: server.pem}\ndns:\n  default_view: 10\n  view_groups: {site: [10, 11, 12, 13, 14]}\n  primary_interfaces: {10: 101, 11: 101, 12: 101, 13: 101, 14: 101}\ndhcp: {default_dns: [10.250.101.243]}\nipam: {protected_network_ids: [60]}\n", server.URL)
 	path := filepath.Join(dir, "bam.yml")
 	if err := os.WriteFile(path, []byte(config), 0o600); err != nil {
 		t.Fatal(err)
@@ -76,9 +76,6 @@ func invoke(t *testing.T, path string, args ...string) (int, string, string) {
 
 func invokeHuman(t *testing.T, path string, args ...string) (int, string, string) {
 	t.Helper()
-	if len(args) > 0 && args[0] != "config" {
-		args = append([]string{"--live"}, args...)
-	}
 	return invokeNative(t, path, args...)
 }
 
@@ -108,7 +105,7 @@ func TestGroupedLookupDistinguishesMissingViewFromMissingDomain(t *testing.T) {
 			w.WriteHeader(http.StatusNotFound)
 		}
 	})
-	code, out, errs := invoke(t, path, "app.example.test", "--view-group", "site")
+	code, out, errs := invoke(t, path, "dns", "app.example.test", "--view-group", "site")
 	if code == 0 || !strings.Contains(errs, "operation_failed") {
 		t.Fatalf("lookup: exit %d, result %s, errors %s", code, out, errs)
 	}
@@ -182,8 +179,8 @@ func TestFiveViewsPreflightAndPartialResult(t *testing.T) {
 			w.WriteHeader(http.StatusNotFound)
 		}
 	})
-	args := []string{"dns", "override", "set", "app.example.test", "--view-group", "site", "--data", "192.0.2.42", "--no-deploy"}
-	code, out, errs := invoke(t, path, append(args, "--dry-run")...)
+	args := []string{"dns", "override", "set", "app.example.test", "--view-group", "site", "--data", "192.0.2.42", "--apply"}
+	code, out, errs := invoke(t, path, args[:len(args)-1]...)
 	if code != 0 || writes.Load() != 0 || !strings.Contains(out, `"view_id":14`) {
 		t.Fatalf("preview: exit %d, writes %d, result %s, errors %s", code, writes.Load(), out, errs)
 	}
@@ -234,22 +231,22 @@ func TestReservationFixAndProtectedNetwork(t *testing.T) {
 			w.WriteHeader(http.StatusNotFound)
 		}
 	})
-	preview, plan, errors := invoke(t, path, "ip-assign", "192.0.2.20", "--dry-run")
+	preview, plan, errors := invoke(t, path, "ip-assign", "192.0.2.20", "--deploy")
 	if preview != 0 || !strings.Contains(plan, `"deployment_servers":[200]`) || writes.Load() != 0 || deployments.Load() != 0 {
 		t.Fatalf("preview: exit %d, result %s, errors %s", preview, plan, errors)
 	}
-	code, out, errs := invoke(t, path, "ip-assign", "192.0.2.20")
+	code, out, errs := invoke(t, path, "ip-assign", "192.0.2.20", "--apply", "--deploy")
 	if code != 1 || writes.Load() != 1 || deployments.Load() != 1 || !strings.Contains(out, "DHCP_RESERVED") ||
 		!strings.Contains(out, `"state":"partial"`) || !strings.Contains(out, "Role is not defined") {
 		t.Fatalf("fix: exit %d, result %s, errors %s", code, out, errs)
 	}
-	code, _, errs = invokeHuman(t, path, "ipam", "network", "delete", "192.0.2.0/24", "--no-deploy")
+	code, _, errs = invokeHuman(t, path, "ipam", "network", "delete", "192.0.2.0/24", "--apply")
 	if code != 1 || writes.Load() != 1 || !strings.Contains(errs, "受保护") {
 		t.Fatalf("delete: exit %d, writes %d, errors %s", code, writes.Load(), errs)
 	}
 }
 
-func TestLegacyDefaultDeploymentUsesInterfaceOwner(t *testing.T) {
+func TestExplicitDeploymentUsesInterfaceOwner(t *testing.T) {
 	const retained = `{"id":78,"type":"ResponsePolicyItem","name":"Retained.Example.Test."}`
 	var writes, wrongDeletes atomic.Int64
 	path, _ := mockBAM(t, func(w http.ResponseWriter, r *http.Request) {
@@ -299,7 +296,7 @@ func TestLegacyDefaultDeploymentUsesInterfaceOwner(t *testing.T) {
 			w.WriteHeader(http.StatusNotFound)
 		}
 	})
-	code, out, errs := invoke(t, path, "dns", "blacklist", "delete", "missing.example.test", "--policy-id", "50", "--no-deploy")
+	code, out, errs := invoke(t, path, "dns", "blacklist", "delete", "missing.example.test", "--policy-id", "50", "--apply")
 	if code == 0 || wrongDeletes.Load() != 0 {
 		t.Errorf("wrong item deletion: exit %d, deletes %d, result %s, errors %s", code, wrongDeletes.Load(), out, errs)
 	}
@@ -307,7 +304,7 @@ func TestLegacyDefaultDeploymentUsesInterfaceOwner(t *testing.T) {
 	if code != 0 || !strings.Contains(out, `"id":78`) {
 		t.Fatalf("existing item: exit %d, result %s, errors %s", code, out, errs)
 	}
-	code, out, errs = invoke(t, path, "dns", "blacklist", "add", "unwanted.example.test", "--policy-id", "50", "--wait")
+	code, out, errs = invoke(t, path, "dns", "blacklist", "add", "unwanted.example.test", "--policy-id", "50", "--apply", "--deploy", "--wait")
 	if code != 0 || writes.Load() != 2 || !strings.Contains(out, `"task_id":103,"state":"COMPLETED_WITH_WARNINGS"`) {
 		t.Fatalf("deploy: exit %d, writes %d, result %s, errors %s", code, writes.Load(), out, errs)
 	}
@@ -344,7 +341,7 @@ func TestReplaceZonePreviewIncludesExistingResources(t *testing.T) {
 			w.WriteHeader(http.StatusNotFound)
 		}
 	})
-	code, out, errs := invoke(t, path, "dns", "override", "set", "app.example.test", "--data", "192.0.2.22", "--replace-zone", "--dry-run", "--no-deploy")
+	code, out, errs := invoke(t, path, "dns", "override", "set", "app.example.test", "--data", "192.0.2.22", "--force")
 	for _, fragment := range []string{`"action":"delete_zone"`, `"object_id":90`, `"id":778`, `"action":"create_apex_record"`} {
 		if code != 0 || !strings.Contains(out, fragment) {
 			t.Fatalf("preview: exit %d, result %s, errors %s", code, out, errs)
@@ -381,7 +378,7 @@ func TestRecordListFindsExactOwnerInDefaultView(t *testing.T) {
 		t.Fatalf("lookup exit %d, result %s, errors %s", code, out, errs)
 	}
 	var stdout, stderr bytes.Buffer
-	args := []string{"--config", path, "--live", "dns", "record", "list", "app.example.test"}
+	args := []string{"--config", path, "dns", "record", "list", "app.example.test"}
 	code = cli.Run(t.Context(), args, &stdout, &stderr)
 	out = stdout.String()
 	if code != 0 || !strings.Contains(out, "本地记录") || !strings.Contains(out, "192.0.2.10") || strings.Contains(out, "other.example.test") {
@@ -425,14 +422,14 @@ func TestForwardProfileUsesDifferentResolverAndTarget(t *testing.T) {
 		if code != 2 || !strings.Contains(errs, conflict) {
 			t.Fatalf("config check: exit %d %s", code, errs)
 		}
-		code, _, errs = invokeHuman(t, path, "forward", "fixture.example.test", "--dry-run")
+		code, _, errs = invokeHuman(t, path, "dns-forward", "fixture.example.test", "--deploy")
 		if code != 2 || !strings.Contains(errs, conflict) {
 			t.Fatalf("forward: exit %d %s", code, errs)
 		}
 	}
 }
 
-func TestBAMPasswordFromPrivateConfiguration(t *testing.T) {
+func TestBAMPasswordFromEnvironment(t *testing.T) {
 	password := rand.Text()
 	sessionCredential := base64.StdEncoding.EncodeToString([]byte("operator:" + rand.Text()))
 	var logins atomic.Int64
@@ -458,7 +455,8 @@ func TestBAMPasswordFromPrivateConfiguration(t *testing.T) {
 		}
 	})
 	t.Setenv("BAM_BEARER_TOKEN", "")
-	source := fmt.Sprintf("bam: {url: %s, configuration_id: 1, ca_file: server.pem, username: operator, password: %s}", endpoint, password)
+	source := fmt.Sprintf("bam: {url: %s, configuration_id: 1, ca_file: server.pem, username: operator}", endpoint)
+	t.Setenv("BAM_PASSWORD", password)
 	if err := os.WriteFile(path, []byte(source), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -508,43 +506,43 @@ func TestRecordListExplainsForwardedName(t *testing.T) {
 		t.Fatal(err)
 	}
 	var stdout, stderr bytes.Buffer
-	code := cli.Run(t.Context(), []string{"--config", path, "--live", "dns", "record", "list", "oa.example.test"}, &stdout, &stderr)
+	code := cli.Run(t.Context(), []string{"--config", path, "dns", "record", "list", "oa.example.test"}, &stdout, &stderr)
 	if code != 0 || !strings.Contains(stdout.String(), "国际转发") || !strings.Contains(stdout.String(), "8.8.8.8") || strings.Contains(stdout.String(), "192.0.2.200") {
 		t.Fatalf("exit %d, result %q, errors %q", code, stdout.String(), stderr.String())
 	}
 	stdout.Reset()
 	stderr.Reset()
-	code = cli.Run(t.Context(), []string{"--config", path, "--live", "dns", "forward", "get", "oa.example.test"}, &stdout, &stderr)
+	code = cli.Run(t.Context(), []string{"--config", path, "dns-forward", "get", "oa.example.test"}, &stdout, &stderr)
 	expected := "oa.example.test · 国际转发\n  转发服务器  8.8.8.8\n"
 	if code != 0 || stdout.String() != expected {
 		t.Fatalf("forward get exit %d, result %q, errors %q", code, stdout.String(), stderr.String())
 	}
-	jsonCode, jsonOut, jsonErrs := invoke(t, path, "dns", "forward", "get", "oa.example.test")
+	jsonCode, jsonOut, jsonErrs := invoke(t, path, "dns-forward", "get", "oa.example.test")
 	if jsonCode != 0 || !strings.Contains(jsonOut, `"roles":[`) || !strings.Contains(jsonOut, `"profile":"custom"`) {
 		t.Fatalf("forward JSON exit %d, result %q, errors %q", jsonCode, jsonOut, jsonErrs)
 	}
 
 	stdout.Reset()
 	stderr.Reset()
-	code = cli.Run(t.Context(), []string{"--config", path, "--live", "oa.example.test", "--view", "10"}, &stdout, &stderr)
+	code = cli.Run(t.Context(), []string{"--config", path, "dns", "oa.example.test", "--view", "10"}, &stdout, &stderr)
 	if code != 0 || !strings.Contains(stdout.String(), "国际转发") || !strings.Contains(stdout.String(), "8.8.8.8") {
 		t.Fatalf("lookup shortcut exit %d, result %q, errors %q", code, stdout.String(), stderr.String())
 	}
 
 	stdout.Reset()
 	stderr.Reset()
-	code = cli.Run(t.Context(), []string{"--config", path, "--live", "app.example.test", "oa.example.test"}, &stdout, &stderr)
+	code = cli.Run(t.Context(), []string{"--config", path, "dns", "lookup", "app.example.test", "oa.example.test"}, &stdout, &stderr)
 	want := "app.example.test · 本地记录\n  视图  Office（ID 10）\n  A  192.0.2.10\n\n" + strings.Replace(expected, "\n", "\n  视图  Office（ID 10）\n", 1)
 	if code != 0 || stdout.String() != want {
 		t.Fatalf("batch lookup exit %d, stdout %q, stderr %q", code, &stdout, &stderr)
 	}
 	stdout.Reset()
 	stderr.Reset()
-	code = cli.Run(t.Context(), []string{"--config", path, "--live", "app.example.test", "--detail"}, &stdout, &stderr)
+	code = cli.Run(t.Context(), []string{"--config", path, "dns", "app.example.test", "--detail"}, &stdout, &stderr)
 	if code != 0 || !strings.Contains(stdout.String(), "记录 ID 104 · TTL 3600 秒") || !strings.Contains(stdout.String(), "视图  Office（ID 10）") {
 		t.Fatalf("detail exit %d, stdout %q, stderr %q", code, &stdout, &stderr)
 	}
-	batchCode, batchOut, batchErrs := invoke(t, path, "missing.example.test", "oa.example.test")
+	batchCode, batchOut, batchErrs := invoke(t, path, "dns", "lookup", "missing.example.test", "oa.example.test")
 	if batchCode != 1 || !strings.Contains(batchOut, `"name":"missing.example.test"`) ||
 		!strings.Contains(batchOut, `"forwarders":["8.8.8.8"]`) {
 		t.Fatalf("batch JSON exit %d, stdout %s, stderr %s", batchCode, batchOut, batchErrs)
@@ -585,7 +583,7 @@ func TestForwardLookupDistinguishesLocalZoneFromIncompleteLookup(t *testing.T) {
 				}
 			})
 			var stdout, stderr bytes.Buffer
-			code := cli.Run(t.Context(), []string{"--config", path, "--live", "dns", "forward", "get", "app.example.test", "--view", "10"}, &stdout, &stderr)
+			code := cli.Run(t.Context(), []string{"--config", path, "dns-forward", "get", "app.example.test", "--view", "10"}, &stdout, &stderr)
 			if code != test.exit || stdout.String() != "app.example.test · 视图 10 · "+test.label+"\n" {
 				t.Fatalf("exit %d, result %q, errors %q", code, stdout.String(), stderr.String())
 			}
@@ -679,7 +677,7 @@ func TestGroupedLookupRunsViewsConcurrentlyAndShowsNames(t *testing.T) {
 		}
 	})
 	var out, stderr bytes.Buffer
-	if code := cli.Run(t.Context(), []string{"--config", path, "--live", "app.example.test", "--view-group", "site"}, &out, &stderr); code != 0 ||
+	if code := cli.Run(t.Context(), []string{"--config", path, "dns", "app.example.test", "--view-group", "site"}, &out, &stderr); code != 0 ||
 		!strings.Contains(out.String(), "视图  Office-10（ID 10）、Office-11（ID 11）、Office-12（ID 12）、Office-13（ID 13）、Office-14（ID 14）") {
 		t.Fatalf("exit=%d, stdout=%s, stderr=%s", code, &out, &stderr)
 	}
@@ -711,7 +709,7 @@ func TestLookupReportsInheritedForwardingOption(t *testing.T) {
 		}
 	})
 	var stdout, stderr bytes.Buffer
-	code := cli.Run(t.Context(), []string{"--config", path, "--live", "app.example.test"}, &stdout, &stderr)
+	code := cli.Run(t.Context(), []string{"--config", path, "dns", "app.example.test"}, &stdout, &stderr)
 	for _, want := range []string{"无直接记录 · 继承转发选项", "视图 Office（ID 10）", "127.0.0.1", "未启用部署", "Office（ID 10）［客户端匹配］"} {
 		if code != 0 || !strings.Contains(stdout.String(), want) {
 			t.Fatalf("missing %q, exit %d, stdout %s, stderr %s", want, code, &stdout, &stderr)
@@ -722,12 +720,12 @@ func TestLookupReportsInheritedForwardingOption(t *testing.T) {
 	}
 
 	for _, args := range [][]string{
-		{"app.example.test", "--client-matches"},
+		{"dns", "app.example.test", "--client-matches"},
 		{"dns", "lookup", "app.example.test", "--client-matches"},
 	} {
 		stdout.Reset()
 		stderr.Reset()
-		code := cli.Run(t.Context(), append([]string{"--config", path, "--live"}, args...), &stdout, &stderr)
+		code := cli.Run(t.Context(), append([]string{"--config", path}, args...), &stdout, &stderr)
 		if code != 0 || !strings.Contains(stdout.String(), "1. !192.0.2.1\n    2. 192.0.2.0/24\n    3. OfficeClients") {
 			t.Fatalf("exit %d, stdout %s, stderr %s", code, &stdout, &stderr)
 		}
@@ -768,7 +766,7 @@ func TestLookupKeepsInterruptedReceiptAcrossFormats(t *testing.T) {
 				<-r.Context().Done()
 			})
 			var out, errs bytes.Buffer
-			code := cli.Run(ctx, []string{"--config", path, "--live", "--quiet", "--format", format, "dns", "lookup", "app.example.test"}, &out, &errs)
+			code := cli.Run(ctx, []string{"--config", path, "--quiet", "--format", format, "dns", "lookup", "app.example.test"}, &out, &errs)
 			if code != 130 || !strings.Contains(out.String(), "app.example.test") || !strings.Contains(out.String(), "操作已取消") {
 				t.Fatalf("exit %d, stdout %q, stderr %q", code, &out, &errs)
 			}
@@ -821,7 +819,7 @@ func TestLookupIsolatesRecordBatchFailures(t *testing.T) {
 		}
 	}
 	paged.Store(true)
-	code, out, diag := invoke(t, path, "n8.example.test", "--view", "10")
+	code, out, diag := invoke(t, path, "dns", "n8.example.test", "--view", "10")
 	if code != 1 || !strings.Contains(out, `"id":88`) || !strings.Contains(diag, "operation_failed") {
 		t.Fatalf("partial page: exit=%d result=%s stderr=%s", code, out, diag)
 	}
@@ -869,9 +867,9 @@ func TestLookupChecksRecordScopeAndKeepsHostAddressPages(t *testing.T) {
 		rows[2].Error != "" || len(rows[2].Records) != 1 || rows[2].Records[0].ID != 83 {
 		t.Fatalf("exit %d, rows %s, decode error %v", code, out, err)
 	}
-	code, out, diag := invoke(t, path, "b.example.test", "--view=10")
-	if code != 1 || !strings.Contains(out, `"address":"192.0.2.24"`) || !strings.Contains(diag, "operation_failed") {
-		t.Fatalf("single-domain record array: exit %d, rows %s, stderr %s", code, out, diag)
+	code, out, diag := invoke(t, path, "dns", "b.example.test", "--view=10")
+	if code != 1 || !strings.Contains(out, `"value":"192.0.2.24"`) || !strings.Contains(diag, "operation_failed") {
+		t.Fatalf("single-domain lookup: exit %d, rows %s, stderr %s", code, out, diag)
 	}
 }
 
@@ -884,14 +882,22 @@ func TestSavedNetworkListDoesNotContactBAM(t *testing.T) {
 		}
 		send(t, w, resourcePage(dhcpNetwork))
 	})
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var out, diag bytes.Buffer
 	run := func(env string, live bool) int {
 		t.Helper()
 		out.Reset()
 		diag.Reset()
-		args := []string{"--config", path, "--json", "--environment", env, "ipam", "network", "list"}
-		if live {
-			args = append(args, "--live")
+		config := filepath.Join(filepath.Dir(path), env+".yml")
+		if err := os.WriteFile(config, append([]byte("environment: "+env+"\n"), body...), 0600); err != nil {
+			t.Fatal(err)
+		}
+		args := []string{"--config", config, "--json", "--environment", env, "ipam", "network", "list"}
+		if !live {
+			args = append(args, "--offline")
 		}
 		return cli.Run(t.Context(), args, &out, &diag)
 	}

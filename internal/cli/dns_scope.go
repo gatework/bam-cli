@@ -9,7 +9,7 @@ import (
 	"github.com/gatework/bam-cli/internal/config"
 )
 
-const productionViews = "production"
+const defaultViewGroup = "default"
 
 type dnsScope struct {
 	view  int64
@@ -72,14 +72,10 @@ func (o *options) dnsOperation(fallbackGroup string, run func(*cobra.Command, []
 			return err
 		}
 		views, scopeErr := o.scope.resolve(settings.DNS, fallbackGroup)
-		if scopeErr != nil && o.scope.group != "" {
+		if scopeErr != nil {
 			return scopeErr
 		}
 		return withSession(cmd, settings, func(api *session) error {
-			// With no explicit scope, report credential errors before a missing default view.
-			if scopeErr != nil {
-				return scopeErr
-			}
 			return run(cmd, args, api, views)
 		})
 	}

@@ -70,16 +70,19 @@ func (api *session) networkRanges(ctx context.Context, network ipam.Network) ([]
 
 // Item mutations use global IDs. Verify the representation about to be edited
 // or deleted against the network selected during preflight.
-func (api *session) deleteRange(ctx context.Context, network ipam.Network, id int64, opts ...bam.WriteOption) error {
+func (api *session) deleteRange(ctx context.Context, network ipam.Network, expected dhcp.Range, opts ...bam.WriteOption) error {
 	ranges := bam.NewCollection[rangeDocument](api.client, "ranges")
-	current, err := ranges.Get(ctx, id)
+	current, err := ranges.Get(ctx, expected.ID)
 	if err == nil {
 		err = current.checkNetwork(api, network)
+		if err == nil && (current.Range.Range != expected.Range || current.Name != expected.Name || !slices.Equal(current.ExclusionRanges, expected.ExclusionRanges)) {
+			err = errors.New("DHCP 地址池内容已变化，请重新预览")
+		}
 	}
 	if err != nil {
 		return workflow.VerificationError{BeforeWrite: true, Err: err}
 	}
-	return ranges.Delete(ctx, id, opts...)
+	return ranges.Delete(ctx, expected.ID, opts...)
 }
 
 func (api *session) createRange(ctx context.Context, networkID int64, interval ipam.AddressRange, name bam.Field[string], opts ...bam.WriteOption) (dhcp.Range, error) {

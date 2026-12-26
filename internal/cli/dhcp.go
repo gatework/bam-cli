@@ -92,8 +92,8 @@ func (o *options) rangeAction(cmd *cobra.Command, api *session, action string, a
 	case "get":
 		return emit(cmd, o, item)
 	case "delete":
-		return o.applyDHCP(cmd, api, networkScope(network), deleteStep("delete_range", id, func(ctx context.Context) error {
-			return api.deleteRange(ctx, network, id, o.writeOptions()...)
+		return o.applyDHCP(cmd, api, networkScope(network), deleteStep("delete_range", id, item, func(ctx context.Context) error {
+			return api.deleteRange(ctx, network, item, o.writeOptions()...)
 		}))
 	default:
 		var interval ipam.AddressRange

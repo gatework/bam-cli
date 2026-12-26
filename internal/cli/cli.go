@@ -8,20 +8,19 @@ import (
 	"io"
 	"runtime/debug"
 	"strconv"
-	"sync"
+	"time"
 
 	"github.com/spf13/cobra"
-
-	ncli "github.com/gatework/netops/cli"
-	"github.com/gatework/netops/term"
+	"github.com/spf13/pflag"
 
 	"github.com/gatework/bam"
-	"github.com/gatework/bam-cli/internal/config"
 	"github.com/gatework/bam/deployment"
 	"github.com/gatework/bam/dhcp"
 	"github.com/gatework/bam/dns"
 	"github.com/gatework/bam/ipam"
+	ncli "github.com/gatework/netops/cli"
 	"github.com/gatework/netops/secret"
+	"github.com/gatework/netops/term"
 )
 
 type usageError struct{ error }
@@ -31,22 +30,28 @@ func (e usageError) Unwrap() error { return e.error }
 func invalid(message string) error { return usageError{errors.New(message)} }
 
 type options struct {
-	parallelViews                               bool
-	scope                                       dnsScope
-	preview                                     changePreview
-	forwardOutput                               *forwardOutput
-	poolOutput                                  *poolOutput
-	dnsViews                                    []int64
-	dnsRecord                                   *dnsRecordSummary
-	path, format                                string
-	example, deferDeployment                    bool
-	json, quiet, dryRun, deploy, noDeploy, wait bool
-	comment                                     string
-	capture                                     func(any)
-	observe                                     func(any)
-	public                                      bool
-	batchPassword                               *secret.Secret
-	detail, clientMatches, recordLookupJSON     bool
+	environment                      commandEnvironment
+	parallelViews                    bool
+	scope                            dnsScope
+	preview                          changePreview
+	forwardOutput                    *forwardOutput
+	poolOutput                       *poolOutput
+	dnsViews                         []int64
+	dnsRecord                        *dnsRecordSummary
+	path, format                     string
+	deferDeployment                  bool
+	json, quiet, apply, deploy, wait bool
+	offline, noInput                 bool
+	timeout                          time.Duration
+	cancel                           context.CancelFunc
+	confirm                          string
+	comment                          string
+	task                             *domainTaskResult
+	expectedPlan                     string
+	observation                      *queryObservation
+	public                           bool
+	batchPassword                    *secret.Secret
+	detail, clientMatches            bool
 }
 
 type commandFunc func(*cobra.Command, []string) error
@@ -63,13 +68,16 @@ func runWithInput(ctx context.Context, args []string, out, stderr io.Writer, in 
 	if in != nil {
 		root.SetIn(in)
 	}
-	stdout := &checkedOutput{out: out}
+	stdout := ncli.CheckedWriter(out)
 	output := term.NewCommandOutput(stdout)
 	defer output.Finish(&exitCode)
 	root.SetOut(output)
 	root.SetErr(stderr)
 	configureChineseHelp(root)
 	cmd, err := root.ExecuteContextC(ctx)
+	if opts.cancel != nil {
+		defer opts.cancel()
+	}
 	ncli.ConfigureFailure(output, cmd, args, err)
 	if errors.Is(ctx.Err(), context.Canceled) || errors.Is(err, context.Canceled) {
 		fmt.Fprintln(stderr, "bam：操作已取消")
@@ -91,38 +99,6 @@ func runWithInput(ctx context.Context, args []string, out, stderr io.Writer, in 
 		return code
 	}
 	return term.ExitOK
-}
-
-// Some Cobra help paths return success after a failed write. Retain the first
-// error so the process exit status still reflects incomplete output.
-type checkedOutput struct {
-	mu  sync.Mutex
-	out io.Writer
-	err error
-}
-
-func (w *checkedOutput) Write(p []byte) (int, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.err != nil {
-		return 0, w.err
-	}
-	if w.out == nil {
-		w.err = io.ErrClosedPipe
-		return 0, w.err
-	}
-	n, err := w.out.Write(p)
-	if n != len(p) && err == nil {
-		err = io.ErrShortWrite
-	}
-	w.err = err
-	return n, err
-}
-
-func (w *checkedOutput) Err() error {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.err
 }
 
 func (o *options) selectOutput(cmd *cobra.Command) error {
@@ -148,11 +124,14 @@ func newRoot(opts *options) *cobra.Command {
 		version = info.Main.Version
 	}
 	root := &cobra.Command{
-		Use: "bam <域名> [域名...]", Short: "管理 BlueCat DNS、DHCP 和 IPAM",
+		Use: "bam", Short: "管理 BlueCat 的 DNS、DHCP 和 IP 地址",
 		Version: version, SilenceUsage: true, SilenceErrors: true,
 	}
 	root.PersistentPreRunE = func(cmd *cobra.Command, _ []string) error {
 		if err := opts.selectOutput(cmd); err != nil {
+			return err
+		}
+		if err := opts.validateMode(cmd); err != nil {
 			return err
 		}
 		if err := cmd.ValidateRequiredFlags(); err != nil {
@@ -164,50 +143,78 @@ func newRoot(opts *options) *cobra.Command {
 		flags := cmd.Flags()
 		return opts.scope.validate(flags.Changed("view"), flags.Changed("view-group"))
 	}
-	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usageError{err} })
+	root.SetFlagErrorFunc(commandFlagError)
 	flags := root.PersistentFlags()
-	flags.Bool("live", false, "从 BAM 读取当前资料并保存到环境库")
+	flags.BoolVar(&opts.noInput, "no-input", false, "不读取交互输入")
+	flags.DurationVar(&opts.timeout, "timeout", 0, "整条命令的超时，例如 30s 或 2m")
 	flags.String("environment", "", "设备数据所属环境")
 	flags.StringVar(&opts.path, "config", "", "指定配置文件")
 	flags.BoolVar(&opts.json, "json", false, "输出单个 JSON 结果，供脚本解析")
 	flags.StringVar(&opts.format, "format", "", "输出格式（text、json）")
 	flags.BoolVar(&opts.quiet, "quiet", false, "隐藏执行进度和交互提示")
-	root.AddCommand(configCommands(opts), dnsCommands(opts), ipamCommands(opts), dhcpCommands(opts), deployCommands(opts), flushCommand(opts), forwardCommand(opts), batchCommand(opts), ipLookupCommand(opts, "ip"))
-	root.AddCommand(hostCommands(opts), reviewedChangeCommand(opts), ipAssignCommand(opts), poolCommand(opts), bddsCommand(opts))
-	root.AddGroup(&cobra.Group{ID: "query", Title: "查询"}, &cobra.Group{ID: "change", Title: "变更"}, &cobra.Group{ID: "tools", Title: "辅助命令"})
+	forward := forwardCommand(opts)
+	forward.AddCommand(presetGetCommand(opts, true))
+	root.AddCommand(
+		dnsCommands(opts), ipCommand(opts), ipAssignCommand(opts), hostCommands(opts), poolCommand(opts),
+		forward, flushCommand(opts), bddsCommand(opts), deployCommands(opts),
+		ipamCommands(opts), dhcpCommands(opts), batchCommand(opts),
+		reviewedChangeCommand(opts), configCommands(opts),
+	)
+	root.AddGroup(
+		&cobra.Group{ID: "daily", Title: "常用操作"},
+		&cobra.Group{ID: "tools", Title: "更多功能"},
+	)
 	for _, cmd := range root.Commands() {
 		switch cmd.Name() {
-		case "ip", "dhcp-pool", "bdds":
-			cmd.GroupID = "query"
-		case "host", "ip-assign", "dns", "forward", "flush", "batch":
-			cmd.GroupID = "change"
-		case "dhcp", "ipam":
-			cmd.Hidden = true
+		case "dns", "ip", "ip-assign", "host", "dhcp-pool", "dns-forward", "dns-flush", "bdds", "deploy":
+			cmd.GroupID = "daily"
 		default:
 			cmd.GroupID = "tools"
 		}
 	}
-	root.Flags().BoolVar(&opts.example, "example", false, "显示常用命令示例")
-	configureLookup(root, opts)
 	root.Example = helpExamples(
-		helpExample{"bam example.com api.example.com", "查询一个或多个域名的配置"},
-		helpExample{"bam ip 192.0.2.20", "查看 IP 分配状态"},
-		helpExample{"bam ip 00:11:22:33:44:55", "查找 MAC 关联的 IP"},
-		helpExample{"bam bdds", "查看 BDDS 服务器、地址和接口 ID"},
-		helpExample{"bam ip-assign 192.0.2.20", "固化当前地址绑定"},
-		helpExample{"bam dns app.example.com 192.0.2.20 192.0.2.21", "配置多值 A"},
-		helpExample{"bam dns alias.example.com --cname app.example.com", "配置 CNAME"},
+		helpExample{"bam dns app.example.com", "查询域名"},
+		helpExample{"bam dns app.example.com 192.0.2.2", "预览 A 记录"},
+		helpExample{"bam dns www.example.com app.example.com", "预览 CNAME"},
+		helpExample{"bam ip 192.0.2.2", "查询地址分配"},
+		helpExample{"bam ip-assign 192.0.2.2", "预览固化当前 MAC"},
 		helpExample{"bam dhcp-pool 192.0.2.0/24", "查看 DHCP 地址池"},
-		helpExample{"bam dhcp-pool add 192.0.2.0/24", "开通 DHCP 地址池"},
-		helpExample{"bam flush example.com api.example.com", "刷新域名缓存"},
-		helpExample{"bam forward example.com", "配置国内转发"},
-		helpExample{"bam forward example.com --profile global", "配置国际转发"},
-		helpExample{"bam batch changes.yml --dry-run", "预检批量任务"},
-		helpExample{"bam deploy status 42", "查询部署结果"},
+		helpExample{"bam host app.example.com 192.0.2.0/24", "预览主机上线"},
 	)
 	configureGroups(root)
 	bindSavedQueries(root, opts)
 	return root
+}
+
+func commandFlagError(cmd *cobra.Command, err error) error {
+	unknown, ok := errors.AsType[*pflag.NotExistError](err)
+	if !ok {
+		return usageError{err}
+	}
+	name := unknown.GetSpecifiedName()
+	if name != "dry-run" && name != "no-deploy" {
+		return usageError{err}
+	}
+	switch cmd.Name() {
+	case "deploy":
+		return ncli.WithIssue(invalid("部署命令默认仅预览目标。请去掉 --"+name+"，预览时不要传 --apply"), name, "preview_by_default")
+	case "dns-flush":
+		return ncli.WithIssue(invalid("缓存刷新默认仅预检。请去掉 --"+name+"，仅在执行刷新时加 --apply"), name, "preview_by_default")
+	}
+	if cmd.Flags().Lookup("deploy") == nil || cmd.Flags().Lookup("apply") == nil {
+		return ncli.WithIssue(invalid("未知选项 --"+name+"。查询无需此选项，普通变更默认预览。运行 bam help 查看执行方式"), name, "preview_by_default")
+	}
+	if name == "dry-run" {
+		return ncli.WithIssue(invalid("已移除 --dry-run，变更默认预览。加 --apply 保存，加 --apply --deploy 保存并部署"), name, "preview_by_default")
+	}
+	return ncli.WithIssue(invalid("已移除 --no-deploy，仅保存请使用 --apply"), name, "use_apply")
+}
+
+func groupHelp(cmd *cobra.Command, _ []string) error {
+	if jsonOutput, _ := cmd.Flags().GetBool("json"); jsonOutput {
+		return ncli.WithIssue(invalid(fmt.Sprintf("请指定子命令。运行 %s --help 查看可用命令", cmd.CommandPath())), "command", "required")
+	}
+	return cmd.Help()
 }
 
 func configureGroups(group *cobra.Command) {
@@ -216,7 +223,7 @@ func configureGroups(group *cobra.Command) {
 	}
 	if group.RunE == nil {
 		group.Args = argsCount(0)
-		group.RunE = func(cmd *cobra.Command, _ []string) error { return cmd.Help() }
+		group.RunE = groupHelp
 	}
 	for _, child := range group.Commands() {
 		configureGroups(child)
@@ -228,14 +235,16 @@ func command(use, short string, argc int, run commandFunc) *cobra.Command {
 }
 
 func emit(cmd *cobra.Command, opts *options, item any) error {
-	if opts.observe != nil {
-		opts.observe(item)
+	if opts.observation != nil {
+		if err := opts.observation.record(item); err != nil || opts.json {
+			return err
+		}
 	}
 	if opts.poolOutput != nil {
 		opts.poolOutput.clear()
 	}
-	if opts.capture != nil {
-		opts.capture(item)
+	if opts.task != nil {
+		opts.task.Result = item
 		return nil
 	}
 	out := cmd.OutOrStdout()
@@ -265,7 +274,7 @@ func emit(cmd *cobra.Command, opts *options, item any) error {
 			return opts.writePreview(out, result)
 		}
 		if opts.poolOutput != nil {
-			return opts.poolOutput.writeResult(out, result, opts.detail, opts.noDeploy)
+			return opts.poolOutput.writeResult(out, result, opts.detail, !opts.deploy)
 		}
 		return writeChangeReport(out, result)
 	case []deploymentResult:
@@ -283,17 +292,9 @@ func (o *options) progress(cmd *cobra.Command, format string, args ...any) {
 		o.poolOutput.stage(fmt.Sprintf(format, args...))
 		return
 	}
-	if !o.quiet {
+	if !o.quiet && !o.json && newTerminalProgress(cmd, false).terminal != nil {
 		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), format+"\n", args...)
 	}
-}
-
-func load(cmd *cobra.Command, o *options) (config.Settings, string, error) {
-	settings, path, err := config.Load(cmd.Context(), o.path)
-	if err != nil {
-		return settings, path, usageError{err}
-	}
-	return settings, path, nil
 }
 
 func idArg(raw string) (int64, error) {
@@ -313,11 +314,7 @@ func changed[T any](cmd *cobra.Command, field string, value T) bam.Field[T] {
 
 func dnsCommands(o *options) *cobra.Command {
 	root := dnsSetCommand(o)
-	root.AddCommand(zones(o), records(o), presets(o, false), presets(o, true), blacklist(o), cacheCommands(o))
-	for _, cmd := range root.Commands() {
-		cmd.Hidden = true
-	}
-	root.AddCommand(dnsLookupCommand(o))
+	root.AddCommand(dnsLookupCommand(o), zones(o), records(o), overrideCommands(o), blacklist(o))
 	return root
 }
 

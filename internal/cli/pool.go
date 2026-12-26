@@ -16,8 +16,6 @@ import (
 	"github.com/gatework/bam/ipam"
 )
 
-const defaultPoolDNS = "10.250.101.243"
-
 type poolRequest struct {
 	rangeInput
 	gateway string
@@ -33,18 +31,13 @@ type poolOutput struct {
 }
 
 func poolCommand(o *options) *cobra.Command {
-	query := o.operation(o.showPool)
-	root := command("dhcp-pool <cidr>", "查看、开通或更新 DHCP 地址池", 1, query)
-	show := command("show <cidr>", "查看网段和地址池", 1, query)
+	root := command("dhcp-pool <网段CIDR>", "查看、开通或更新 DHCP 地址池", 1, o.operation(o.showPool))
 	root.PreRunE = validatePoolCIDR
-	show.PreRunE = validatePoolCIDR
-	root.AddCommand(show,
-		poolWriteCommand(o, "add"), poolWriteCommand(o, "update"))
+	root.AddCommand(poolWriteCommand(o, "add"), poolWriteCommand(o, "update"))
 	root.Example = helpExamples(
-		helpExample{"bam dhcp-pool 192.0.2.0/24", "查看网段和池"},
-		helpExample{"bam dhcp-pool add 192.0.2.0/24", "开通地址池"},
-		helpExample{"bam dhcp-pool add 192.0.2.0/24 --server dhcp-a --dry-run", "预览网段角色和地址池"},
-		helpExample{"bam dhcp-pool update 192.0.2.0/24 --dns 192.0.2.53", "更新网段 DNS"},
+		helpExample{"bam dhcp-pool 192.0.2.0/24", "查看网段和地址池"},
+		helpExample{"bam dhcp-pool add 192.0.2.0/24 --server bdds-a", "预览开通和角色配置"},
+		helpExample{"bam dhcp-pool update 192.0.2.0/24 --dns 192.0.2.53 --apply", "保存网段 DNS"},
 	)
 	return root
 }
@@ -61,11 +54,6 @@ func poolWriteCommand(o *options, action string) *cobra.Command {
 		description = "更新网段网关、DNS、地址池范围或 DHCP 主服务器"
 	}
 	cmd := command(action+" <cidr>", description, 1, o.operation(func(cmd *cobra.Command, args []string, api *session) error {
-		if cmd.Flags().Changed("gateway") && input.gateway == "" ||
-			cmd.Flags().Changed("dns") && len(input.dns) == 0 ||
-			cmd.Flags().Changed("start") && (input.start == "" || input.end == "") {
-			return invalid("网关、DNS 或地址池端点不能为空")
-		}
 		task := *o
 		task.poolOutput = &poolOutput{terminalProgress: newTerminalProgress(cmd, o.quiet)}
 		defer task.poolOutput.clear()
@@ -75,14 +63,14 @@ func poolWriteCommand(o *options, action string) *cobra.Command {
 			return err
 		}
 		task.poolOutput.poolReport = poolReport{scope: plan.scope, input: input, current: plan.before, targets: plan.targets, configPath: o.path}
-		if task.dryRun && !task.json {
+		if !task.apply && !task.json {
 			task.preview = &task.poolOutput.poolReport
 		}
 		return plan.apply(cmd, &task, api)
 	}))
 	flags := cmd.Flags()
 	flags.StringVar(&input.gateway, "gateway", "", "网段网关，新网段默认最后一个可用地址")
-	flags.StringSliceVar(&input.dns, "dns", nil, "网段 DNS，多个地址用逗号分隔，新网段默认 "+defaultPoolDNS)
+	flags.StringSliceVar(&input.dns, "dns", nil, "网段 DNS，多个地址用逗号分隔，新网段默认使用 dhcp.default_dns")
 	flags.StringVar(&input.start, "start", "", "地址池起始 IPv4 地址")
 	flags.StringVar(&input.end, "end", "", "地址池结束 IPv4 地址")
 	flags.Func("server", "指定 DHCP 主服务器 `BDDS`（名称、管理/服务 IP 或服务器 ID），缺少角色时在本网段创建 PRIMARY 角色", func(value string) error {
@@ -103,6 +91,11 @@ func poolWriteCommand(o *options, action string) *cobra.Command {
 	cmd.PreRunE = func(cmd *cobra.Command, args []string) error {
 		if err := validatePoolCIDR(cmd, args); err != nil {
 			return err
+		}
+		if cmd.Flags().Changed("gateway") && input.gateway == "" ||
+			cmd.Flags().Changed("dns") && len(input.dns) == 0 ||
+			cmd.Flags().Changed("start") && (input.start == "" || input.end == "") {
+			return invalid("网关、DNS 或地址池端点不能为空")
 		}
 		if cmd.Flags().Changed("range-id") && (input.rangeID <= 0 || !cmd.Flags().Changed("start")) {
 			return invalid("--range-id 必须是正整数，并与 --start 和 --end 同时使用")
@@ -178,6 +171,9 @@ func planPool(ctx context.Context, api *session, o *options, raw string, input p
 	if err != nil && (!newNetwork || input.update) {
 		return poolPlan{}, err
 	}
+	if newNetwork && input.dns == nil {
+		input.dns = api.settings.DHCP.DefaultDNS
+	}
 	gateway, dns, err := input.values(prefix, newNetwork)
 	if err != nil {
 		return poolPlan{}, err
@@ -211,7 +207,7 @@ func planPool(ctx context.Context, api *session, o *options, raw string, input p
 	}
 	if !newNetwork && gateway.IsValid() && (network.Gateway == nil || gateway != *network.Gateway) {
 		plan.steps = append(plan.steps, step{Action: "update_network", ObjectID: network.ID, Detail: gateway, Apply: func(ctx context.Context) (any, error) {
-			return ipam.New(api.client).GlobalNetworks().Update(ctx, network.ID, ipam.NetworkChanges{Gateway: bam.Set(gateway)}, o.writeOptions()...)
+			return api.updateNetwork(ctx, network, ipam.NetworkChanges{Gateway: bam.Set(gateway)}, o.writeOptions()...)
 		}})
 	}
 	var protected []netip.Addr
@@ -322,8 +318,8 @@ func (input poolRequest) values(prefix netip.Prefix, newNetwork bool) (netip.Add
 		}
 	}
 	servers := input.dns
-	if servers == nil && newNetwork {
-		servers = []string{defaultPoolDNS}
+	if len(servers) == 0 && newNetwork {
+		return gateway, nil, invalid("新网段需要 DNS 服务器，请配置 dhcp.default_dns 或指定 --dns")
 	}
 	var dns []netip.Addr
 	for _, server := range servers {

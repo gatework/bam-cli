@@ -17,7 +17,10 @@ const hostAddr = `{"id":51,"type":"IPv4Address","address":"192.0.2.8","state":"S
 const hostNet = `{"id":50,"type":"IPv4Network","configuration":{"id":1},"range":"192.0.2.0/24","gateway":"192.0.2.1","_links":{"up":{"href":"/api/v2/configurations/1"}}}`
 
 type hostFixture struct {
-	masked, failedTask                                                       bool
+	twoServers, rejectSecond                                                 bool
+	stopWait, driftAfterAllocation                                           bool
+	networkDetail                                                            string
+	masked, failedTask, duplicateNetwork                                     bool
 	mu                                                                       sync.Mutex
 	allocated, existing, linked, reverse, changedTTL, ambiguous, unknownRole bool
 	records                                                                  map[int]bool
@@ -38,6 +41,10 @@ func (f *hostFixture) setup(t *testing.T) string {
 		defer f.mu.Unlock()
 		path := strings.TrimPrefix(r.URL.Path, "/api/v2/")
 		if r.Method == http.MethodGet {
+			if f.stopWait && path == "deployments/88" {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
 			send(t, w, f.read(t, path, r.URL.Query().Get("filter")))
 			return
 		}
@@ -62,8 +69,14 @@ func (f *hostFixture) read(t *testing.T, path, filter string) string {
 	t.Helper()
 	switch path {
 	case "networks":
+		if f.duplicateNetwork {
+			return resourcePage(hostNet, strings.Replace(hostNet, "\"id\":50", "\"id\":51", 1))
+		}
 		return resourcePage(hostNet)
 	case "networks/50":
+		if f.networkDetail != "" && (!f.driftAfterAllocation || f.allocated) {
+			return f.networkDetail
+		}
 		return hostNet
 	case "networks/50/addresses":
 		if f.allocated {
@@ -84,11 +97,21 @@ func (f *hostFixture) read(t *testing.T, path, filter string) string {
 		view, _ := strconv.Atoi(v)
 		return resourcePage(hostZone(view))
 	case "deploymentRoles/71/interfaces":
+		if f.twoServers {
+			return resourcePage(`{"id":81,"type":"NetworkInterface","deploymentRoleInterfaceType":"SERVICE"}`,
+				`{"id":82,"type":"NetworkInterface","deploymentRoleInterfaceType":"SERVICE"}`)
+		}
 		return resourcePage(`{"id":81,"type":"NetworkInterface","deploymentRoleInterfaceType":"SERVICE"}`)
 	case "interfaces/81":
 		return `{"id":81,"type":"NetworkInterface","configuration":{"id":1},"server":{"id":91}}`
+	case "interfaces/82":
+		return `{"id":82,"type":"NetworkInterface","configuration":{"id":1},"server":{"id":92}}`
 	case "servers/91":
 		return `{"id":91,"type":"Server","configuration":{"id":1}}`
+	case "servers/92":
+		return `{"id":92,"type":"Server","configuration":{"id":1}}`
+	case "deployments/89":
+		return `{"id":89,"type":"FullDeployment","service":"DNS","state":"COMPLETED"}`
 	case "deployments/88":
 		if f.failedTask {
 			return `{"id":88,"type":"FullDeployment","service":"DNS","state":"FAILED"}`
@@ -172,6 +195,12 @@ func (f *hostFixture) write(t *testing.T, w http.ResponseWriter, r *http.Request
 			t.Error(spec)
 		}
 		send(t, w, `{"id":88,"type":"FullDeployment","state":"QUEUED","service":"DNS"}`)
+	case "servers/92/deployments":
+		if f.rejectSecond {
+			w.WriteHeader(http.StatusConflict)
+			return
+		}
+		send(t, w, `{"id":89,"type":"FullDeployment","state":"QUEUED","service":"DNS"}`)
 	default:
 		var zone int
 		if _, err := fmt.Sscanf(path, "zones/%d/resourceRecords", &zone); err != nil {
@@ -201,7 +230,7 @@ func (f *hostFixture) check(t *testing.T, expected ...string) {
 
 func addHost(t *testing.T, path string, ok bool, args ...string) workflow.HostRun {
 	t.Helper()
-	return runHost(t, path, ok, append([]string{"host", "add", "node.example.test", "--network", "192.0.2.0/24"}, args...)...)
+	return runHost(t, path, ok, append([]string{"host", "node.example.test"}, args...)...)
 }
 
 func runHost(t *testing.T, path string, ok bool, args ...string) workflow.HostRun {
@@ -222,7 +251,7 @@ func runHost(t *testing.T, path string, ok bool, args ...string) workflow.HostRu
 func TestHostAllViewsPreflightAndResume(t *testing.T) {
 	f := hostFixture{reject: 11}
 	path := f.setup(t)
-	args := []string{"--view-group", "site", "--next"}
+	args := []string{"--view-group", "site", "192.0.2.0/24"}
 	preview := addHost(t, path, true, args...)
 	if len(preview.Records) != 5 || preview.ID != "" {
 		t.Fatal(preview)
@@ -248,12 +277,13 @@ func TestHostRejectBeforeAllocation(t *testing.T) {
 		fixture *hostFixture
 		args    []string
 	}{
-		"last view conflict": {&hostFixture{conflict: 14}, []string{"--next", "--view-group", "site"}},
-		"gateway":            {&hostFixture{}, []string{"--ip", "192.0.2.1", "--view", "10"}},
-		"ambiguous":          {&hostFixture{existing: true, ambiguous: true}, []string{"--next", "--view", "10"}},
-		"no authority":       {&hostFixture{unknownRole: true}, []string{"--next", "--view", "10", "--deploy"}},
-		"implicit view":      {&hostFixture{}, []string{"--next"}},
-		"wait alone":         {&hostFixture{}, []string{"--next", "--view", "10", "--wait"}},
+		"ambiguous network":  {&hostFixture{duplicateNetwork: true}, []string{"192.0.2.8"}},
+		"last view conflict": {&hostFixture{conflict: 14}, []string{"192.0.2.0/24", "--view-group", "site"}},
+		"gateway":            {&hostFixture{}, []string{"192.0.2.1", "--view", "10"}},
+		"ambiguous":          {&hostFixture{existing: true, ambiguous: true}, []string{"192.0.2.0/24", "--view", "10"}},
+		"no authority":       {&hostFixture{unknownRole: true}, []string{"192.0.2.0/24", "--view", "10", "--deploy"}},
+		"invalid network":    {&hostFixture{}, []string{"192.0.2.8/24"}},
+		"wait alone":         {&hostFixture{}, []string{"192.0.2.0/24", "--view", "10", "--wait"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			path := tc.fixture.setup(t)
@@ -267,7 +297,7 @@ func TestHostLinkVerifyAndDeploy(t *testing.T) {
 	for _, changed := range []bool{false, true} {
 		f := hostFixture{existing: true, reverse: true, changedTTL: changed}
 		path := f.setup(t)
-		args := []string{"--ip", "192.0.2.8", "--view", "10", "--deploy"}
+		args := []string{"192.0.2.8", "--view", "10", "--deploy"}
 		preview := addHost(t, path, true, args...)
 		if len(preview.Deployments) != 1 || !preview.Records[0].PTR || len(preview.Records[0].Original) != 2 {
 			t.Fatal(preview)
@@ -290,7 +320,7 @@ func TestHostUnknownAllocationNeverReplayed(t *testing.T) {
 	for _, status := range []int{http.StatusAccepted, http.StatusBadGateway} {
 		f := hostFixture{status: status}
 		path := f.setup(t)
-		args := []string{"--next", "--view", "10", "--apply"}
+		args := []string{"192.0.2.0/24", "--view", "10", "--apply"}
 		r := addHost(t, path, false, args...)
 		if r.ID == "" || status == http.StatusAccepted && r.Allocation.WorkflowID != 90 {
 			t.Fatal(r)
@@ -304,7 +334,7 @@ func TestHostUnknownAllocationNeverReplayed(t *testing.T) {
 func TestHostReconcileUnknownAllocation(t *testing.T) {
 	f := hostFixture{status: http.StatusBadGateway}
 	path := f.setup(t)
-	first := addHost(t, path, false, "--next", "--view", "10", "--apply")
+	first := addHost(t, path, false, "192.0.2.0/24", "--view", "10", "--apply")
 	confirm := func(ip string, ok, apply bool) workflow.HostRun {
 		t.Helper()
 		args := []string{"host", "resume", first.ID, "--confirmed-ip", ip}
@@ -342,11 +372,11 @@ func TestHostReconcileUnknownAllocation(t *testing.T) {
 func TestHostResumeBeforeFirstRecord(t *testing.T) {
 	f := hostFixture{reject: 10, reverse: true}
 	path := f.setup(t)
-	run := addHost(t, path, false, "--view", "10", "--next", "--apply", "--ptr")
+	run := addHost(t, path, false, "--view", "10", "192.0.2.0/24", "--apply", "--ptr")
 	if run.ID == "" || run.Verified || run.Address.ID != 51 {
 		t.Fatal(run)
 	}
-	blocked := addHost(t, path, false, "--view", "11", "--next", "--apply")
+	blocked := addHost(t, path, false, "--view", "11", "192.0.2.0/24", "--apply")
 	if blocked.ID != run.ID {
 		t.Fatal("unfinished execution was lost")
 	}
@@ -362,7 +392,7 @@ func TestHostRoleInheritance(t *testing.T) {
 	for _, masked := range []bool{true, false} {
 		f := hostFixture{masked: masked}
 		path := f.setup(t)
-		got := addHost(t, path, !masked, "--view-group", "site", "--next", "--apply", "--deploy")
+		got := addHost(t, path, !masked, "--view-group", "site", "192.0.2.0/24", "--apply", "--deploy")
 		if masked {
 			f.check(t)
 			continue
@@ -377,10 +407,116 @@ func TestHostRoleInheritance(t *testing.T) {
 func TestHostFailedDeploymentCannotResumeAsSuccess(t *testing.T) {
 	f := hostFixture{failedTask: true}
 	path := f.setup(t)
-	failed := addHost(t, path, false, "--view", "10", "--next", "--apply", "--deploy", "--wait")
+	failed := addHost(t, path, false, "--view", "10", "192.0.2.0/24", "--apply", "--deploy", "--wait")
 	if !failed.Verified || failed.Deployments[0].State != "FAILED" {
 		t.Fatal(failed)
 	}
 	runHost(t, path, false, "host", "resume", failed.ID, "--apply", "--deploy", "--wait")
 	f.check(t, "networks/50/addresses", "zones/110/resourceRecords", "servers/91/deployments")
+}
+
+func TestHostRepeatDoesNotResubmitDeployment(t *testing.T) {
+	f := hostFixture{}
+	path := f.setup(t)
+	const subnet = "192.0.2.0/24"
+	first := addHost(t, path, true, subnet, "--apply", "--deploy")
+	if first.ID == "" || len(first.Deployments) != 1 || first.Deployments[0].TaskID != 88 {
+		t.Fatal(first)
+	}
+	for _, args := range [][]string{{subnet, "--deploy"}, {subnet, "--apply", "--deploy"}} {
+		repeat := addHost(t, path, true, args...)
+		if len(repeat.Deployments) != 0 || !repeat.Verified {
+			t.Errorf("already verified record scheduled another deployment: %+v", repeat)
+		}
+	}
+	f.check(t, "networks/50/addresses", "zones/110/resourceRecords", "servers/91/deployments")
+	runHost(t, path, true, "host", "resume", first.ID, "--apply", "--deploy", "--wait")
+	f.check(t, "networks/50/addresses", "zones/110/resourceRecords", "servers/91/deployments")
+}
+
+func TestHostResumeClearsInterruptedWait(t *testing.T) {
+	f := hostFixture{stopWait: true}
+	path := f.setup(t)
+	first := addHost(t, path, false, "192.0.2.0/24", "--apply", "--deploy", "--wait")
+	if len(first.Deployments) != 1 || first.Deployments[0].TaskID != 88 || !first.Deployments[0].WaitUnconfirmed {
+		t.Fatal(first)
+	}
+	f.mu.Lock()
+	f.stopWait = false
+	f.mu.Unlock()
+	done := runHost(t, path, true, "host", "resume", first.ID, "--apply", "--deploy", "--wait")
+	saved := runHost(t, path, true, "host", "resume", first.ID)
+	for _, run := range []workflow.HostRun{done, saved} {
+		if len(run.Deployments) != 1 || run.Deployments[0].WaitUnconfirmed || run.Deployments[0].State != "COMPLETED_WITH_WARNINGS" {
+			t.Errorf("stale task receipt: %+v", run)
+		}
+	}
+	f.check(t, "networks/50/addresses", "zones/110/resourceRecords", "servers/91/deployments")
+}
+
+func TestHostResumeRetainsPartialDeployment(t *testing.T) {
+	f := hostFixture{twoServers: true, rejectSecond: true}
+	path := f.setup(t)
+	first := addHost(t, path, false, "192.0.2.0/24", "--apply", "--deploy")
+	if !first.Verified || len(first.Deployments) != 2 || first.Deployments[0].TaskID != 88 || first.Deployments[1].State != "rejected" {
+		t.Fatal(first)
+	}
+	setServers := func(two bool) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.rejectSecond, f.twoServers = false, two
+	}
+	setServers(false)
+	runHost(t, path, false, "host", "resume", first.ID, "--apply", "--deploy", "--wait")
+	f.check(t, "networks/50/addresses", "zones/110/resourceRecords", "servers/91/deployments", "servers/92/deployments")
+	setServers(true)
+	done := runHost(t, path, true, "host", "resume", first.ID, "--apply", "--deploy", "--wait")
+	if len(done.Deployments) != 2 || done.Deployments[0].State != "COMPLETED_WITH_WARNINGS" ||
+		done.Deployments[1].TaskID != 89 || done.Deployments[1].State != "COMPLETED" {
+		t.Fatal(done)
+	}
+	f.check(t, "networks/50/addresses", "zones/110/resourceRecords", "servers/91/deployments", "servers/92/deployments", "servers/92/deployments")
+}
+
+func TestHostRechecksNetworkBeforeEachWrite(t *testing.T) {
+	for _, tc := range []struct {
+		name, network   string
+		afterAllocation bool
+	}{
+		{"foreign configuration", strings.Replace(hostNet, `"id":1`, `"id":2`, 1), false},
+		{"changed network", strings.Replace(hostNet, "192.0.2.0/24", "192.0.3.0/24", 1), false},
+		{"new gateway", strings.Replace(hostNet, "192.0.2.1", "192.0.2.8", 1), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := hostFixture{networkDetail: tc.network, driftAfterAllocation: tc.afterAllocation}
+			path := f.setup(t)
+			blocked := addHost(t, path, false, "192.0.2.0/24", "--apply")
+			if tc.afterAllocation {
+				f.check(t, "networks/50/addresses")
+			} else {
+				f.check(t)
+			}
+			f.mu.Lock()
+			f.networkDetail = ""
+			f.mu.Unlock()
+			done := runHost(t, path, true, "host", "resume", blocked.ID, "--apply")
+			if !done.Verified {
+				t.Fatal(done)
+			}
+			f.check(t, "networks/50/addresses", "zones/110/resourceRecords")
+		})
+	}
+}
+
+func TestHostDefaultsResolveScopeBeforeWriting(t *testing.T) {
+	f := hostFixture{}
+	path := f.setup(t)
+	for _, target := range []string{"192.0.2.8", "192.0.2.0/24"} {
+		run := addHost(t, path, true, target)
+		if run.Request.Network.String() != "192.0.2.0/24" || !slices.Equal(run.Request.Views, []int64{10}) ||
+			run.Request.IP.IsValid() != (target == "192.0.2.8") || run.ID != "" {
+			t.Fatalf("unexpected preview for %s: %+v", target, run)
+		}
+		f.check(t)
+	}
 }

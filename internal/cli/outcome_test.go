@@ -17,9 +17,10 @@ func TestMachineFailureAndScopedRefresh(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("HOME", dir)
 	t.Setenv("GATEWORK_ENVIRONMENT", "lab")
+	t.Setenv("BAM_CONFIG", filepath.Join(dir, "bam.yml"))
 	t.Setenv("GATEWORK_DATA_HOME", filepath.Join(dir, "data"))
 	t.Setenv("GATEWORK_CONFIG_HOME", dir)
-	if err := os.WriteFile(filepath.Join(dir, "bam.yml"), []byte("bam: {url: http://127.0.0.1:1, configuration_id: 1}\ndns: {default_view: 10}\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "bam.yml"), []byte("environment: lab\nbam: {url: https://127.0.0.1:1, configuration_id: 1}\ndns: {default_view: 10}\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	const hidden = "private-input-marker"
@@ -43,7 +44,7 @@ func TestMachineFailureAndScopedRefresh(t *testing.T) {
 		}
 	}
 	var out, diag bytes.Buffer
-	code := cli.Run(t.Context(), []string{"dns", "lookup", "one.test", "two.test", "--view", "42", "--client-matches", "--json"}, &out, &diag)
+	code := cli.Run(t.Context(), []string{"dns", "lookup", "one.test", "two.test", "--view", "42", "--client-matches", "--offline", "--json"}, &out, &diag)
 	var doc struct {
 		Next []struct {
 			Operation string

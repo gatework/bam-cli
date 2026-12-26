@@ -23,7 +23,7 @@ type HostRequest struct {
 // HostOptions separates authorization to write from submission and observation.
 type HostOptions struct {
 	Apply, Deploy, Wait bool
-	// ConfirmedIP is a readback hint for a lost --next receipt, never an allocation request.
+	// ConfirmedIP is a readback hint for a lost allocation receipt, never an allocation request.
 	ConfirmedIP netip.Addr
 }
 
@@ -114,10 +114,18 @@ func (e *hostExecution) inspect(ctx context.Context, req HostRequest) error {
 	if r.ID == "" {
 		r.Records = views
 	}
+	unchanged := r.ID == "" && r.Address.ID > 0
 	for i, v := range views {
 		if err = r.Records[i].reconcile(v, r.Address); err != nil {
 			return fmt.Errorf("view %d: %w", v.ViewID, err)
 		}
+		unchanged = unchanged && r.Records[i].Write.State == "verified"
+	}
+	// A new request with all associations in place must not replace an earlier
+	// receipt or submit another full deployment. Resume owns any unfinished work.
+	if unchanged {
+		r.Verified = true
+		return nil
 	}
 	if e.options.Deploy {
 		return e.resolveTargets(ctx)
@@ -136,7 +144,7 @@ func (req HostRequest) candidate(views []HostView) (netip.Addr, error) {
 				continue
 			}
 			if ip.IsValid() && ip != a.IP {
-				return netip.Addr{}, errors.New("bam: multiple IPv4 candidates across views, select --ip")
+				return netip.Addr{}, errors.New("bam: multiple IPv4 candidates across views, specify the IPv4 address")
 			}
 			ip = a.IP
 		}
@@ -186,7 +194,7 @@ func (e *hostExecution) chooseAddress(ctx context.Context, views []HostView) err
 			return errors.New("bam: allocation outcome unknown, verify before any further write")
 		}
 		if !r.Request.IP.IsValid() {
-			return errors.New("bam: existing host address is not STATIC, select --ip")
+			return errors.New("bam: existing host address is not STATIC, specify the IPv4 address")
 		}
 	}
 	r.Address.IP = ip

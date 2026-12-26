@@ -13,7 +13,7 @@ import (
 
 func TestDNSRecordPreviewGroupsFiveViews(t *testing.T) {
 	path, reads := mockDNSScope(t, 1)
-	args := []string{"dns", "app.example.test", "192.0.2.2", "--replace", "--dry-run", "--no-deploy"}
+	args := []string{"dns", "app.example.test", "192.0.2.2", "--replace"}
 	code, data, errs := invoke(t, path, args...)
 	var plan struct{ Steps []json.RawMessage }
 	if err := json.Unmarshal([]byte(data), &plan); err != nil || code != 0 || len(plan.Steps) != 10 {
@@ -109,7 +109,7 @@ func mockRecordPreview(t *testing.T, views ...previewDNSView) string {
 		t.Errorf("unexpected request %s %s", r.Method, r.URL)
 		w.WriteHeader(http.StatusNotFound)
 	})
-	config := fmt.Sprintf("bam: {url: %s, configuration_id: 1, ca_file: server.pem}\ndns: {default_view: 10, primary_interfaces: {10: 101}, view_groups: {production: [%s]}}\n", endpoint, strings.Join(ids, ", "))
+	config := fmt.Sprintf("bam: {url: %s, configuration_id: 1, ca_file: server.pem}\ndns: {default_view: 10, primary_interfaces: {10: 101}, view_groups: {default: [%s]}}\n", endpoint, strings.Join(ids, ", "))
 	if err := os.WriteFile(path, []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +118,7 @@ func mockRecordPreview(t *testing.T, views ...previewDNSView) string {
 
 func dnsPreviewText(t *testing.T, path string, flags ...string) string {
 	t.Helper()
-	args := append([]string{"dns", "app.example.test", "--dry-run", "--no-deploy"}, flags...)
+	args := append([]string{"dns", "app.example.test"}, flags...)
 	code, out, errs := invokeHuman(t, path, args...)
 	if code != 0 || errs != "" {
 		t.Fatalf("preview %v: exit %d, stderr %s, stdout %s", flags, code, errs, out)
@@ -220,7 +220,7 @@ func TestDNSRecordPreviewHostReplacementPreservesAAAA(t *testing.T) {
 	if !previewLineContains(detail, "保留", "2001:db8::46") || !strings.Contains(detail, "7410") {
 		t.Fatalf("missing retained IPv6 association or Host ID in detail\n%s", detail)
 	}
-	code, data, errs := invoke(t, path, "dns", "app.example.test", "192.0.2.45", "--replace", "--no-deploy", "--dry-run")
+	code, data, errs := invoke(t, path, "dns", "app.example.test", "192.0.2.45", "--replace")
 	if code != 0 || errs != "" || !strings.Contains(data, "2001:db8::46") || !strings.Contains(data, "192.0.2.45") || strings.Contains(data, "192.0.2.41") {
 		t.Fatalf("expected the full preserved host associations in the planned JSON step, got %s %s", data, errs)
 	}
@@ -283,7 +283,7 @@ func TestDNSRecordPreviewExternalCNAME(t *testing.T) {
 		previewDNSView{id: 11, name: "Office", records: alias(7511, "OLD.EXTERNAL.TEST."), external: external},
 		previewDNSView{id: 10, name: "Create", records: alias(7510, old)},
 	)
-	out := dnsPreviewText(t, path, "--cname", next, "--external")
+	out := dnsPreviewText(t, path, next, "--external")
 	before, after, ok := strings.Cut(out, "Create")
 	if !ok || !strings.Contains(before, "Existing") || !strings.Contains(before, "Office") ||
 		strings.Count(strings.ToLower(before), old) != 1 || strings.Count(before, next) != 1 ||
@@ -297,7 +297,7 @@ func TestDNSRecordPreviewCNAMEWithOnlyLinkedID(t *testing.T) {
 		records:  []string{`{"id":7100,"type":"AliasRecord","absoluteName":"app.example.test","linkedRecord":{"id":7788}}`},
 		external: []string{`{"id":7600,"type":"ExternalHostRecord","absoluteName":"origin.external.test"}`},
 	})
-	out := dnsPreviewText(t, path, "--cname", "origin.external.test", "--external")
+	out := dnsPreviewText(t, path, "origin.external.test", "--external")
 	if !strings.Contains(out, "7788") || !strings.Contains(out, "origin.external.test") {
 		t.Fatalf("expected the known old linked ID and new target\n%s", out)
 	}
@@ -312,7 +312,7 @@ func TestDNSRecordPreviewRelinksSameTargetName(t *testing.T) {
 		}
 	}
 	path := mockRecordPreview(t, view(10, "Office", 7788, 7600), view(12, "Guest", 7799, 7601))
-	out := dnsPreviewText(t, path, "--cname", target, "--external")
+	out := dnsPreviewText(t, path, target, "--external")
 	office, guest, hasGuest := strings.Cut(out, "Guest")
 	if !hasGuest || !strings.Contains(office, "Office") || !previewLineContains(office, target, "7788 → 7600") || !previewLineContains(guest, target, "7799 → 7601") {
 		t.Fatalf("re-linking the same name must identify the old and new target in each view\n%s", out)

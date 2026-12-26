@@ -144,14 +144,11 @@ func TestExplicitForwardCNAMEGroupPreflight(t *testing.T) {
 			cmd := &cobra.Command{Use: "forward"}
 			cmd.SetContext(t.Context())
 			cmd.SetOut(io.Discard)
-			opts := &options{json: true, quiet: true}
+			opts := &options{json: true, quiet: true, apply: true, deploy: true}
 			opts.forwardOutput = newForwardOutput(cmd, opts, "global")
 			plan := preset{forward: true, profile: "global", views: []int64{10}}
 			err = runForwardGroup(cmd, opts, &commandSession{api: api}, plan, tasks)
-			wantZones, wantDeployments := int64(2), int64(1)
-			if tc.hasEdge {
-				wantZones, wantDeployments = 0, 0
-			}
+			wantZones, wantDeployments := int64(0), int64(0)
 			if err == nil || zones.Load() != wantZones || deployments.Load() != wantDeployments {
 				t.Fatalf("zones %d, deployments %d, err %v", zones.Load(), deployments.Load(), err)
 			}

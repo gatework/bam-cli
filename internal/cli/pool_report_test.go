@@ -17,7 +17,7 @@ func TestPoolResultShowsConfigurationAndRunningTask(t *testing.T) {
 		poolServerDeploy:           `{"id":903,"type":"FullDeployment","state":"RUNNING","service":"DHCPv4"}`,
 	})
 	var stdout, stderr bytes.Buffer
-	args := []string{"--config", path, "dhcp-pool", "add", dhcpCIDR, "--server", "dhcp-a", "--gateway", "192.0.2.253", "--dns", "192.0.2.2,192.0.2.1"}
+	args := []string{"--config", path, "dhcp-pool", "add", dhcpCIDR, "--server", "dhcp-a", "--gateway", "192.0.2.253", "--dns", "192.0.2.2,192.0.2.1", "--apply", "--deploy"}
 	code := cli.Run(t.Context(), args, &stdout, &stderr)
 	out, errs := stdout.String(), stderr.String()
 	if code != 0 || errs != "" || !strings.HasPrefix(out, dhcpCIDR) || strings.Count(out, "\n") > 7 {
@@ -42,7 +42,7 @@ func TestPoolResultSavedRangeAndDetail(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			path, _ := mockPoolRoleWrites(t, false, "", 0)
-			args := []string{"dhcp-pool", "add", dhcpCIDR, "--server", "dhcp-a", "--no-deploy"}
+			args := []string{"dhcp-pool", "add", dhcpCIDR, "--server", "dhcp-a", "--apply"}
 			if detail {
 				args = append(args, "--detail")
 			}
@@ -68,7 +68,7 @@ func TestPoolResultUsesExistingSelectedRangeAndNetworkOptions(t *testing.T) {
 		"GET /networks/61/deploymentOptions": resourcePage(scopedDNS, previewDNS, previewRouters),
 		"GET /networks/61/ranges":            resourcePage(dhcpPool, secondPool),
 	}, "")
-	args := []string{"dhcp-pool", "add", dhcpCIDR, "--start", "192.0.2.80", "--end", "192.0.2.90"}
+	args := []string{"dhcp-pool", "add", dhcpCIDR, "--start", "192.0.2.80", "--end", "192.0.2.90", "--apply"}
 	code, out, errs := invokeHuman(t, path, args...)
 	if code != 0 || errs != "" || len(writeCalls(calls())) != 0 || strings.Contains(out, "已写入") ||
 		strings.Contains(out, "192.0.2.10-") || strings.Contains(out, "203.0.113.53") {
@@ -108,7 +108,7 @@ func TestPoolReceiptConflictsStopDeployment(t *testing.T) {
 			}
 			tc.reads[tc.route] = tc.receipt
 			path, calls := mockDHCPTargets(t, tc.reads, "")
-			code, out, errs := invoke(t, path, tc.args...)
+			code, out, errs := invoke(t, path, append(tc.args, "--apply", "--deploy")...)
 			if code != 1 || errs == "" || !strings.Contains(out, `"state":"unconfirmed"`) ||
 				!strings.Contains(out, `"result":{"id":`+tc.id) || !slices.Equal(writeCalls(calls()), []string{tc.route}) {
 				t.Fatalf("exit %d, writes %v, result %s, stderr %s", code, writeCalls(calls()), out, errs)
@@ -121,7 +121,7 @@ func TestPoolResultShowsTerminalWarningFromWait(t *testing.T) {
 	path, _ := mockPoolRoleWrites(t, false, "", 0, map[string]string{
 		"GET /deployments/1201": `{"id":1201,"type":"FullDeployment","state":"COMPLETED_WITH_WARNINGS","service":"DHCPv4","message":"Fixture warning"}`,
 	})
-	code, out, errs := invokeHuman(t, path, "dhcp-pool", "add", dhcpCIDR, "--server", "dhcp-a", "--wait")
+	code, out, errs := invokeHuman(t, path, "dhcp-pool", "add", dhcpCIDR, "--server", "dhcp-a", "--apply", "--deploy", "--wait")
 	if code != 0 || errs != "" || !strings.Contains(out, "已完成，存在告警 · 任务 1201") ||
 		!strings.Contains(out, "Fixture warning") || strings.Contains(out, "bam deploy status") {
 		t.Fatalf("exit %d, stdout %s, stderr %s", code, out, errs)
@@ -138,11 +138,11 @@ func TestPoolResultIdentifiesInterruptedWrites(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path, _ := mockPoolRoleWrites(t, false, tc.fail, tc.status)
-			code, out, errs := invokeHuman(t, path, "dhcp-pool", "add", dhcpCIDR, "--server", "dhcp-a")
+			code, out, errs := invokeHuman(t, path, "dhcp-pool", "add", dhcpCIDR, "--server", "dhcp-a", "--apply", "--deploy")
 			if code != 1 || errs == "" || strings.Contains(out, `"type"`) || strings.Contains(out, "bam deploy status") {
 				t.Fatalf("exit %d, stdout %s, stderr %s", code, out, errs)
 			}
-			for _, want := range []string{dhcpCIDR, "部分", "已完成", "ID 61", "未执行", "Option 6", tc.want, "--dry-run"} {
+			for _, want := range []string{dhcpCIDR, "部分", "已完成", "ID 61", "未执行", "Option 6", tc.want, "重新预览"} {
 				if !strings.Contains(out, want) {
 					t.Errorf("missing %q in %s", want, out)
 				}
@@ -153,7 +153,7 @@ func TestPoolResultIdentifiesInterruptedWrites(t *testing.T) {
 
 func TestPoolResultReportsEveryDeploymentAfterPartialSubmission(t *testing.T) {
 	path, _ := mockDHCPTargets(t, nil, "POST /servers/201/deployments")
-	code, out, _ := invokeHuman(t, path, "dhcp-pool", "update", dhcpCIDR, "--start", "192.0.2.10", "--end", "192.0.2.23")
+	code, out, _ := invokeHuman(t, path, "dhcp-pool", "update", dhcpCIDR, "--start", "192.0.2.10", "--end", "192.0.2.23", "--apply", "--deploy")
 	if code != 1 || strings.Contains(out, `"type"`) {
 		t.Fatalf("exit %d, stdout %s", code, out)
 	}

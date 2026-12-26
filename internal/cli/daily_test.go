@@ -99,35 +99,35 @@ func TestDailyRecordSet(t *testing.T) {
 	})
 	check := func(wantWrites int64, args ...string) string {
 		t.Helper()
-		code, out, stderr := invoke(t, path, append(args, "--no-deploy")...)
+		code, out, stderr := invoke(t, path, args...)
 		if code != 0 || writes.Load() != wantWrites {
 			t.Fatalf("%v: exit %d, writes %d, stdout %s, stderr %s", args, code, writes.Load(), out, stderr)
 		}
 		return out
 	}
-	check(0, "dns", "app.example.test", "192.0.2.20", "192.0.2.21", "--dry-run")
+	check(0, "dns", "app.example.test", "192.0.2.20", "192.0.2.21")
 	if got := recordReads.Load(); got != 1 {
 		t.Errorf("single-owner preview read %d record pages, want 1", got)
 	}
-	check(1, "dns", "app.example.test", "192.0.2.20", "192.0.2.21", "192.0.2.21")
-	check(3, "dns", "app.example.test", "192.0.2.21", "--replace")
-	check(4, "dns", "alias.example.test", "--cname", "target.example.test")
-	check(5, "dns", "external.example.test", "--cname", "origin.external.test", "--external")
+	check(1, "dns", "--apply", "app.example.test", "192.0.2.20", "192.0.2.21", "192.0.2.21")
+	check(3, confirmed(t, path, "dns", "app.example.test", "192.0.2.21", "--replace", "--apply")...)
+	check(4, "dns", "--apply", "alias.example.test", "target.example.test")
+	check(5, "dns", "--apply", "external.example.test", "origin.external.test", "--external")
 	existingExternal.Store(true)
-	check(6, "dns", "external.example.test", "--cname", "origin.external.test", "--external")
+	check(6, "dns", "--apply", "external.example.test", "origin.external.test", "--external")
 	if got := external.Load(); got != 1 {
 		t.Errorf("external host created %d times, want 1", got)
 	}
 	existingExternal.Store(false)
 	wrongAlias.Store(true)
-	code, out, errs := invoke(t, path, "dns", "alias.example.test", "--cname", "target.example.test", "--no-deploy")
+	code, out, errs := invoke(t, path, "dns", "alias.example.test", "target.example.test", "--apply")
 	if code != 1 || !strings.Contains(out, `"state":"unconfirmed"`) || strings.Contains(errs, "wrong.example.test") || !strings.Contains(errs, "operation_failed") {
 		t.Fatalf("wrong alias: exit %d, result %s, stderr %s", code, out, errs)
 	}
 	wrongAlias.Store(false)
 	wrongExternal.Store(true)
 	beforeAlias := writes.Load()
-	code, out, errs = invoke(t, path, "dns", "external.example.test", "--cname", "origin.external.test", "--external", "--no-deploy")
+	code, out, errs = invoke(t, path, "dns", "external.example.test", "origin.external.test", "--external", "--apply")
 	if code != 1 || writes.Load() != beforeAlias || !strings.Contains(out, `"state":"not_started"`) || strings.Contains(errs, "wrong.external.test") || !strings.Contains(errs, "operation_failed") {
 		t.Fatalf("wrong external target: exit %d, writes %d, result %s, stderr %s", code, writes.Load(), out, errs)
 	}
@@ -171,12 +171,12 @@ func TestDailyPoolDefaultsAndOverrides(t *testing.T) {
 			w.WriteHeader(http.StatusNotFound)
 		}
 	})
-	code, out, errs := invoke(t, path, "dhcp-pool", "add", "192.0.2.0/24", "--gateway", "192.0.2.1", "--dns", "192.0.2.53,192.0.2.54", "--no-deploy", "--dry-run")
+	code, out, errs := invoke(t, path, "dhcp-pool", "add", "192.0.2.0/24", "--gateway", "192.0.2.1", "--dns", "192.0.2.53,192.0.2.54")
 	if code != 0 || writes.Load() != 0 || !strings.Contains(out, "192.0.2.2-192.0.2.200") ||
 		!strings.Contains(out, `"value":["192.0.2.53","192.0.2.54"]`) {
 		t.Fatalf("preview: exit %d, writes %d, stdout %s, stderr %s", code, writes.Load(), out, errs)
 	}
-	code, out, errs = invoke(t, path, "dhcp-pool", "add", "192.0.2.0/24", "--no-deploy")
+	code, out, errs = invoke(t, path, "dhcp-pool", "add", "192.0.2.0/24", "--apply")
 	if code != 0 || writes.Load() != 4 {
 		t.Fatalf("create: exit %d, writes %d, stdout %s, stderr %s", code, writes.Load(), out, errs)
 	}
@@ -234,33 +234,33 @@ func TestDailyPoolUpdatesNetworkOption(t *testing.T) {
 			w.WriteHeader(http.StatusNotFound)
 		}
 	})
-	for _, args := range [][]string{{"dhcp-pool", "192.0.2.0/24"}, {"dhcp-pool", "show", "192.0.2.0/24"}} {
-		code, out, errs := invoke(t, path, args...)
+	{
+		code, out, errs := invoke(t, path, "dhcp-pool", "192.0.2.0/24")
 		if code != 0 || writes.Load() != 0 || !strings.Contains(out, "192.0.2.10 - 192.0.2.20") ||
 			!strings.Contains(out, "192.0.2.30 - 192.0.2.40") || !strings.Contains(out, "192.0.2.53") {
 			t.Fatalf("show: exit %d, result %s, errors %s", code, out, errs)
 		}
 	}
 	for _, args := range [][]string{{}, {"--dns", "192.0.2.53"}} {
-		code, out, errs := invoke(t, path, append([]string{"dhcp-pool", "add", "192.0.2.0/24", "--no-deploy"}, args...)...)
+		code, out, errs := invoke(t, path, append([]string{"dhcp-pool", "add", "192.0.2.0/24", "--apply"}, args...)...)
 		if code != 0 || writes.Load() != 0 || !strings.Contains(out, `"state":"unchanged"`) {
 			t.Fatalf("unchanged: exit %d, result %s, errors %s", code, out, errs)
 		}
 	}
-	code, _, errs := invokeHuman(t, path, "dhcp-pool", "add", "192.0.2.0/24", "--gateway", "192.0.2.12", "--no-deploy")
+	code, _, errs := invokeHuman(t, path, "dhcp-pool", "add", "192.0.2.0/24", "--gateway", "192.0.2.12", "--apply")
 	if code == 0 || writes.Load() != 0 || !strings.Contains(errs, "现有地址池") {
 		t.Fatalf("gateway conflict: exit %d, writes %d, errors %s", code, writes.Load(), errs)
 	}
-	code, out, errs := invoke(t, path, "dhcp-pool", "update", "192.0.2.0/24", "--dns", "192.0.2.54,192.0.2.53", "--no-deploy")
+	code, out, errs := invoke(t, path, "dhcp-pool", "update", "192.0.2.0/24", "--dns", "192.0.2.54,192.0.2.53", "--apply")
 	if code != 0 || writes.Load() != 1 || !strings.Contains(out, "update_dhcp_option") {
 		t.Fatalf("update: exit %d, writes %d, result %s, errors %s", code, writes.Load(), out, errs)
 	}
 	code, out, errs = invoke(t, path, "dhcp-pool", "update", "192.0.2.0/24", "--start", "192.0.2.10",
-		"--end", "192.0.2.20", "--range-id", "62", "--no-deploy")
+		"--end", "192.0.2.20", "--range-id", "62", "--apply")
 	if code != 0 || writes.Load() != 1 || !strings.Contains(out, `"state":"unchanged"`) {
 		t.Fatalf("unchanged range: exit %d, result %s, errors %s", code, out, errs)
 	}
-	resize := []string{"dhcp-pool", "update", "192.0.2.0/24", "--start", "192.0.2.10", "--end", "192.0.2.24", "--no-deploy"}
+	resize := []string{"dhcp-pool", "update", "192.0.2.0/24", "--start", "192.0.2.10", "--end", "192.0.2.24", "--apply"}
 	code, _, errs = invokeHuman(t, path, resize...)
 	if code == 0 || writes.Load() != 1 || !strings.Contains(errs, "--range-id") {
 		t.Fatalf("ambiguous range: exit %d, writes %d, errors %s", code, writes.Load(), errs)
@@ -287,7 +287,7 @@ func TestDailyMACReturnsActiveAndHistoricalAddresses(t *testing.T) {
 			w.WriteHeader(http.StatusNotFound)
 		}
 	})
-	code, out, errs := invoke(t, path, "ip", "0200.0000.0020", "--live")
+	code, out, errs := invoke(t, path, "ip", "0200.0000.0020")
 	if code != 0 || !strings.Contains(out, "DHCP_RESERVED") || !strings.Contains(out, "DHCP_FREE") {
 		t.Fatalf("lookup: exit %d, result %s, errors %s", code, out, errs)
 	}
@@ -324,7 +324,7 @@ func TestDailyDNSAddsNewNameUnderForwardingZone(t *testing.T) {
 			w.WriteHeader(http.StatusNotFound)
 		}
 	})
-	args := []string{"dns", "new.example.test", "192.0.2.1", "--dry-run", "--no-deploy"}
+	args := []string{"dns", "new.example.test", "192.0.2.1"}
 	code, out, errs := invoke(t, path, args...)
 	if code != 0 || !strings.Contains(out, `"action":"create_zone"`) ||
 		!strings.Contains(out, `"action":"create_record"`) || strings.Contains(out, "delete_zone") {
@@ -337,7 +337,7 @@ func TestDailyDNSAddsNewNameUnderForwardingZone(t *testing.T) {
 			t.Fatalf("existing %s: exit %d, result %s, errors %s", protected, code, out, errs)
 		}
 	}
-	args = []string{"dns", "zone", "add", "new.example.test", "--no-deploy"}
+	args = []string{"dns", "zone", "add", "new.example.test", "--apply"}
 	code, out, errs = invoke(t, path, args...)
 	if code != 0 || !strings.Contains(out, `"state":"complete"`) {
 		t.Fatalf("zone add: exit %d, result %s, stderr %s", code, out, errs)
@@ -378,7 +378,7 @@ func TestDailyDNSApexUsesAbsoluteName(t *testing.T) {
 		}
 	})
 	var out, errs bytes.Buffer
-	args := []string{"--config", path, "dns", "app.example.test", "192.0.2.20", "--no-deploy"}
+	args := []string{"--config", path, "dns", "app.example.test", "192.0.2.20", "--apply"}
 	code := cli.Run(t.Context(), args, &out, &errs)
 	if code != 0 || out.String() != "app.example.test · 已写入 BAM\n  A  192.0.2.20\n" || errs.Len() != 0 {
 		t.Fatalf("success: exit %d, stdout %q, stderr %q", code, &out, &errs)
@@ -391,7 +391,7 @@ func TestDailyDNSApexUsesAbsoluteName(t *testing.T) {
 		!strings.Contains(errs.String(), "app.app.example.test") || !strings.Contains(errs.String(), "54") {
 		t.Fatalf("wrong owner: exit %d, stdout %q, stderr %q", code, &out, &errs)
 	}
-	add := []string{"dns", "record", "add", "app.example.test", "--zone", "app.example.test", "--data", "192.0.2.20", "--no-deploy"}
+	add := []string{"dns", "record", "add", "app.example.test", "--zone", "app.example.test", "--data", "192.0.2.20", "--apply"}
 	code, result, stderr := invoke(t, path, add...)
 	if code != 1 || !strings.Contains(result, `"state":"unconfirmed"`) || !strings.Contains(result, `"result":{"id":54}`) ||
 		strings.Contains(stderr, "app.app.example.test") || !strings.Contains(stderr, "operation_failed") {
@@ -454,14 +454,14 @@ func TestRecordLinkChecksTargetView(t *testing.T) {
 					send(t, w, resourcePage(tc.member))
 				case "POST /api/v2/zones/43/resourceRecords":
 					writes.Add(1)
-					send(t, w, `{"id":80,"type":"AliasRecord","absoluteName":"alias.example.test"}`)
+					send(t, w, `{"id":80,"type":"AliasRecord","absoluteName":"alias.example.test","linkedRecord":{"id":71}}`)
 				default:
 					t.Errorf("unexpected %s %s", r.Method, r.URL)
 					w.WriteHeader(http.StatusNotFound)
 				}
 			})
 			code, out, stderr := invoke(t, path, "dns", "record", "add", "alias.example.test",
-				"--zone", "example.test", "--type", "CNAME", "--target-id", "71", "--no-deploy")
+				"--zone", "example.test", "--type", "CNAME", "--target-id", "71", "--apply")
 			if tc.allow && (code != 0 || writes.Load() != 1) || !tc.allow && (code == 0 || writes.Load() != 0) {
 				t.Fatalf("exit %d, writes %d, result %s, stderr %s", code, writes.Load(), out, stderr)
 			}

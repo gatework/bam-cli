@@ -63,14 +63,17 @@ func TestBatchWaitsForDeploymentBeforeExplicitFlush(t *testing.T) {
 				{Action: "flush", Name: "before.example.test"},
 				{Action: "record", Name: "after.example.test"},
 			}
-			opts := options{quiet: true, json: true}
+			opts := options{quiet: true, json: true, apply: true, deploy: true}
 			err = opts.runDomainBatch(cmd, tasks, &connection, func(task domainTask, opts *options) error {
+				if !opts.apply {
+					return nil
+				}
 				if task.Action == "flush" {
 					record("flush")
 					return nil
 				}
 				record(task.Name)
-				opts.capture(changeResult{State: "complete", Targets: []deploymentTarget{{ServerID: 20}}})
+				opts.task.Result = changeResult{State: "complete", Targets: []deploymentTarget{{ServerID: 20}}}
 				return nil
 			})
 			want := []string{"before.example.test", "submit", "confirm", "flush", "after.example.test", "submit"}
@@ -107,7 +110,7 @@ func TestBlockedDryRunReportDescribesPreflight(t *testing.T) {
 		cmd.SetContext(t.Context())
 		var out strings.Builder
 		cmd.SetOut(&out)
-		opts := options{quiet: true, dryRun: true, json: tt.json, noDeploy: tt.noDeploy}
+		opts := options{quiet: true, json: tt.json, deploy: !tt.noDeploy}
 		tasks := []domainTask{
 			{Action: "record", Name: "app.example.test"},
 			{Action: "forward", Name: "alias.example.test", CNAMEGroup: true},
@@ -121,7 +124,7 @@ func TestBlockedDryRunReportDescribesPreflight(t *testing.T) {
 			case "flush":
 				flushed = true
 			default:
-				opts.capture(changeResult{State: "planned", Targets: []deploymentTarget{{ServerID: 20}}})
+				opts.task.Result = changeResult{State: "planned", Targets: []deploymentTarget{{ServerID: 20}}}
 			}
 			return nil
 		})

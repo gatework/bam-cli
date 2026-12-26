@@ -3,7 +3,6 @@ package cli
 import (
 	"context"
 	"errors"
-	"io"
 	"net/netip"
 	"slices"
 	"strings"
@@ -84,49 +83,6 @@ func records(o *options) *cobra.Command {
 	return root
 }
 
-func configureLookup(root *cobra.Command, o *options) {
-	o.dnsFlags(root, false, true)
-	root.Flags().BoolVar(&o.detail, "detail", false, "显示 DNS 视图、记录 TTL 或 IP 网段利用率")
-	root.Flags().BoolVar(&o.clientMatches, "client-matches", false, "展开 DNS 视图的客户端匹配规则")
-	root.Args = func(cmd *cobra.Command, args []string) error {
-		if len(args) == 0 {
-			return nil
-		}
-		if len(args) == 1 && !strings.Contains(args[0], ".") {
-			return argsCount(0)(cmd, args)
-		}
-		return nil
-	}
-	root.RunE = func(cmd *cobra.Command, args []string) error {
-		if o.example {
-			if len(args) != 0 {
-				return invalid("--example 请单独使用")
-			}
-			_, err := io.WriteString(cmd.OutOrStdout(), "\n示例\n"+cmd.Example+"\n")
-			return err
-		}
-		if len(args) == 0 {
-			return cmd.Help()
-		}
-		if len(args) == 1 {
-			if ip, err := netip.ParseAddr(args[0]); err == nil && ip.Is4() {
-				if cmd.Flags().Changed("view") || cmd.Flags().Changed("view-group") || o.clientMatches {
-					return invalid("--view、--view-group 和 --client-matches 仅用于 DNS 域名查询")
-				}
-				return o.registeredAddress(cmd, args)
-			}
-		}
-		if err := validateLookupNames(args); err != nil {
-			return err
-		}
-		return o.dnsOperation(productionViews, func(cmd *cobra.Command, args []string, api *session, views selectedViews) error {
-			report := *o
-			report.recordLookupJSON = len(args) == 1 && !views.grouped && !o.clientMatches
-			return report.lookupDomains(cmd, api, views.ids, args)
-		})(cmd, args)
-	}
-}
-
 func (o *options) runRecordAction(cmd *cobra.Command, api *session, view int64, action string, args []string, input recordInput) error {
 	zone, err := input.lookupZone(cmd.Context(), api, view)
 	if err != nil {
@@ -165,13 +121,13 @@ func (r *recordInput) lookupZone(ctx context.Context, api *session, view int64) 
 		return dns.Zone{}, err
 	}
 	if r.zone != "" {
-		return lookupZone(ctx, api.client, view, r.zone)
+		return api.lookupZone(ctx, view, r.zone)
 	}
-	return containingZone(ctx, api.client, view, r.owner)
+	return api.containingZone(ctx, view, r.owner)
 }
 
-func containingZone(ctx context.Context, client *bam.Client, view int64, name string) (dns.Zone, error) {
-	return findContainingZone(name, func(suffix string) (dns.Zone, error) { return lookupZone(ctx, client, view, suffix) })
+func (api *session) containingZone(ctx context.Context, view int64, name string) (dns.Zone, error) {
+	return findContainingZone(name, func(suffix string) (dns.Zone, error) { return api.lookupZone(ctx, view, suffix) })
 }
 
 func findContainingZone(name string, lookup func(string) (dns.Zone, error)) (dns.Zone, error) {
@@ -188,16 +144,15 @@ func findContainingZone(name string, lookup func(string) (dns.Zone, error)) (dns
 func (o *options) recordAction(cmd *cobra.Command, api *session, zone dns.Zone, action string, args []string, input recordInput) error {
 	ctx := cmd.Context()
 	client := dns.New(api.client)
-	records := client.Records(zone.ID)
 	if action == "add" {
 		return o.addRecord(cmd, api, zone, args[0], input)
 	}
 	if action == "list" {
-		var options bam.ListOptions
+		var filter bam.Filter
 		if input.owner != "" {
-			options.Where = bam.Match("absoluteName", input.owner)
+			filter = bam.Match("absoluteName", input.owner)
 		}
-		items, err := collect(records.All(ctx, options))
+		items, err := api.zoneRecords(ctx, zone, filter, func(dns.Record) bool { return true })
 		if err != nil {
 			return err
 		}
@@ -213,13 +168,26 @@ func (o *options) recordAction(cmd *cobra.Command, api *session, zone dns.Zone, 
 	}
 	switch action {
 	case "get":
-		doc, err := records.Document(ctx, id)
+		doc, err := client.GlobalRecords().Document(ctx, id)
 		if err != nil {
+			return err
+		}
+		var current zoneRecordDocument
+		if err := doc.Decode(&current); err != nil {
+			return err
+		}
+		if err := current.checkRecord(api, zone, item); err != nil {
 			return err
 		}
 		return emit(cmd, o, doc)
 	case "delete":
-		return o.applyDNS(cmd, api, deleteStep("delete_record", id, func(ctx context.Context) error { return api.deleteRecord(ctx, zone, item, o.writeOptions()) }))
+		if err := api.removalLinks(ctx, item); err != nil {
+			return err
+		}
+		remove := deleteStep("delete_record", id, item, func(ctx context.Context) error { return api.deleteRecord(ctx, zone, item, o.writeOptions()) })
+		remove.ViewID, remove.ZoneID = zone.View.ID, zone.ID
+		remove.Detail = recordRemovalDetail(item)
+		return o.applyDNS(cmd, api, remove)
 	default:
 		if err := api.verifyRecordTarget(ctx, zone.View.ID, input.target); err != nil {
 			return err
@@ -228,7 +196,8 @@ func (o *options) recordAction(cmd *cobra.Command, api *session, zone dns.Zone, 
 		if err != nil {
 			return err
 		}
-		return o.applyDNS(cmd, api, step{Action: "update_record", ViewID: zone.View.ID, ObjectID: id, Apply: func(ctx context.Context) (any, error) {
+		replace := cmd.Flags().Changed("data") || cmd.Flags().Changed("target-id")
+		return o.applyDNS(cmd, api, step{Action: "update_record", ViewID: zone.View.ID, ZoneID: zone.ID, ObjectID: id, Destructive: replace, Before: item, Apply: func(ctx context.Context) (any, error) {
 			updated, err := api.updateRecord(ctx, zone, item, changes, o.writeOptions())
 			if updated.ID == 0 {
 				return nil, err
@@ -236,6 +205,23 @@ func (o *options) recordAction(cmd *cobra.Command, api *session, zone dns.Zone, 
 			return map[string]any{"id": updated.ID}, err
 		}})
 	}
+}
+
+func recordRemovalDetail(item dns.Record) map[string]any {
+	detail := map[string]any{"name": recordAbsoluteName(item), "type": item.Type}
+	switch value := item.Details.(type) {
+	case *dns.HostDetails:
+		detail["addresses"] = value.Addresses
+		detail["reverse_record"] = value.ReverseRecord
+	case *dns.GenericDetails:
+		detail["record_type"] = value.RecordType
+		if value.RecordType == "A" || value.RecordType == "AAAA" {
+			detail["address"] = value.RData
+		}
+	case *dns.AliasDetails:
+		detail["target"] = value.LinkedRecord
+	}
+	return detail
 }
 
 func (api *session) recordByID(ctx context.Context, zone dns.Zone, id int64) (dns.Record, error) {
@@ -263,8 +249,8 @@ func (o *options) addRecord(cmd *cobra.Command, api *session, zone dns.Zone, own
 	if err := api.verifyRecordTarget(cmd.Context(), zone.View.ID, input.target); err != nil {
 		return err
 	}
-	return o.applyDNS(cmd, api, step{Action: "create_record", ViewID: zone.View.ID, Detail: spec, Apply: func(ctx context.Context) (any, error) {
-		record, err := createDNSRecord(ctx, api.client, o, zone, fqdn, spec)
+	return o.applyDNS(cmd, api, step{Action: "create_record", ViewID: zone.View.ID, ZoneID: zone.ID, Detail: spec, Apply: func(ctx context.Context) (any, error) {
+		record, err := api.createDNSRecord(ctx, o, zone, fqdn, spec)
 		if record.ID <= 0 {
 			return nil, err
 		}
@@ -330,7 +316,7 @@ func (api *session) findRecordTargetInView(ctx context.Context, view int64, targ
 		zone, err = client.ExternalHostsZone(ctx, view)
 	} else {
 		name := strings.ToLower(strings.TrimSuffix(target.AbsoluteName, "."))
-		zone, err = containingZone(ctx, api.client, view, name)
+		zone, err = api.containingZone(ctx, view, name)
 	}
 	if err != nil {
 		return err
@@ -470,18 +456,26 @@ func validateLookupNames(names []string) error {
 	return nil
 }
 
+func (o *options) lookupDNS() commandFunc {
+	return o.dnsOperation(defaultViewGroup, func(cmd *cobra.Command, args []string, api *session, views selectedViews) error {
+		return o.lookupDomains(cmd, api, views.ids, args)
+	})
+}
+
+func (o *options) lookupFlags(cmd *cobra.Command) {
+	o.dnsFlags(cmd, false, true)
+	cmd.Flags().BoolVar(&o.detail, "detail", false, "展开视图、记录 ID、TTL 和变更明细")
+	cmd.Flags().BoolVar(&o.clientMatches, "client-matches", false, "查询时展开 DNS 视图的客户端匹配规则")
+}
+
 func dnsLookupCommand(o *options) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "lookup <域名> [域名...]",
-		Short: "查询各视图的域名记录和转发配置",
+		Short: "一次查询多个域名的记录和转发配置",
 		Args:  func(_ *cobra.Command, args []string) error { return validateLookupNames(args) },
-		RunE: o.dnsOperation(productionViews, func(cmd *cobra.Command, args []string, api *session, views selectedViews) error {
-			return o.lookupDomains(cmd, api, views.ids, args)
-		}),
+		RunE:  o.lookupDNS(),
 	}
-	o.dnsFlags(cmd, false, true)
-	cmd.Flags().BoolVar(&o.detail, "detail", false, "显示视图、记录 ID 和 TTL")
-	cmd.Flags().BoolVar(&o.clientMatches, "client-matches", false, "展开 DNS 视图的客户端匹配规则")
-	cmd.Example = helpExamples(helpExample{"bam dns lookup app.example.com api.example.com", "查询多个域名的各视图配置"})
+	o.lookupFlags(cmd)
+	cmd.Example = helpExamples(helpExample{"bam dns lookup app.example.com api.example.com", "查询两个域名"})
 	return cmd
 }

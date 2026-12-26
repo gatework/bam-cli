@@ -1,15 +1,13 @@
 package cli
 
 import (
-	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
-	"os"
 	"slices"
-	"strings"
 
 	"github.com/spf13/cobra"
 	"go.yaml.in/yaml/v3"
@@ -51,11 +49,13 @@ func (t *domainTask) selectViews(settings config.DNS) {
 	if t.invalid != nil || t.Action != "record" && t.Action != "forward" {
 		return
 	}
-	views, err := t.scope().resolve(settings, productionViews)
+	views, err := t.scope().resolve(settings, defaultViewGroup)
 	t.views, t.invalid = views.ids, err
 }
 
 type domainTaskResult struct {
+	ConflictsWith  int    `json:"conflicts_with,omitempty"`
+	PlanDigest     string `json:"plan_digest,omitempty"`
 	Task           int    `json:"task"`
 	Action         string `json:"action"`
 	Name           string `json:"name"`
@@ -66,36 +66,9 @@ type domainTaskResult struct {
 	previewTargets []deploymentTarget
 }
 
-func domainInputs(args []string, file string) ([]string, error) {
-	if file == "" {
-		if len(args) == 0 {
-			return nil, invalid("请指定至少一个完整域名，或使用 --file 读取域名清单")
-		}
-		return args, nil
-	}
-	if len(args) > 0 {
-		return nil, invalid("请选择直接指定域名或使用 --file")
-	}
-	input, err := os.Open(file)
-	if err != nil {
-		return nil, fmt.Errorf("无法打开域名清单：%w", err)
-	}
-	defer input.Close()
-	var names []string
-	scan := bufio.NewScanner(input)
-	for scan.Scan() {
-		name, _, _ := strings.Cut(scan.Text(), "#")
-		if name = strings.TrimSpace(name); name != "" {
-			names = append(names, name)
-		}
-	}
-	if err := scan.Err(); err != nil {
-		return nil, fmt.Errorf("无法读取域名清单：%w", err)
-	}
-	if len(names) == 0 {
-		return nil, invalid("域名清单为空")
-	}
-	return names, nil
+func (row domainTaskResult) fingerprint() string {
+	plan, _ := row.Result.(changeResult)
+	return plan.fingerprint
 }
 
 func domainTasks(action string, names []string) []domainTask {
@@ -113,12 +86,80 @@ func domainTasks(action string, names []string) []domainTask {
 	return tasks
 }
 
+type recordScope struct {
+	name string
+	view int64
+}
+
+type plannedRecordWrites map[recordScope]int
+
+// Each task reads BAM independently during dry-run. Identify the last earlier
+// write that could change the before-values shown for this task.
+func (writes plannedRecordWrites) previous(row domainTaskResult, result changeResult) int {
+	var prior int
+	for _, view := range result.Views {
+		prior = max(prior, writes[recordScope{row.Name, view}])
+	}
+	for _, s := range result.Steps {
+		writes[recordScope{row.Name, s.ViewID}] = row.Task
+	}
+	return prior
+}
+
+func checkBatchOverlap(rows []domainTaskResult, apply bool) error {
+	writes := make(plannedRecordWrites)
+	for i := range rows {
+		row := &rows[i]
+		if row.Action != "record" {
+			continue
+		}
+		plan, ok := row.Result.(changeResult)
+		if !ok {
+			continue
+		}
+		row.ConflictsWith = writes.previous(*row, plan)
+		if apply && row.ConflictsWith > 0 {
+			return fmt.Errorf("第 %d 项与第 %d 项修改相同域名和视图，请合并为一项再执行", row.Task, row.ConflictsWith)
+		}
+	}
+	return nil
+}
+
 func (o *options) runDomainBatch(cmd *cobra.Command, tasks []domainTask, connection *commandSession, run func(domainTask, *options) error) error {
+	var password secret.Secret
+	preview := *o
+	preview.apply = false
+	rows, err := preview.batchPass(cmd, tasks, connection, run, &password, nil)
+	_, failed, pending := countBatchResults(rows)
+	if failed != 0 || pending != 0 || err != nil {
+		return preview.emitBatchResults(cmd, rows, err)
+	}
+	if err := checkBatchOverlap(rows, o.apply); err != nil {
+		return err
+	}
+	digest, err := o.reviewBatch(cmd, tasks, rows)
+	if err != nil {
+		return err
+	}
+	if !o.apply {
+		if err := o.emitBatchResults(cmd, rows, nil); err != nil {
+			return err
+		}
+		if !o.deploy && !o.json && needsDeployment(tasks) {
+			_, err := io.WriteString(cmd.OutOrStdout(), "清单包含变更后的缓存刷新。请加 --deploy 重新预览部署目标，或单独提交刷新任务。\n")
+			return err
+		}
+		return o.batchPreviewHint(cmd, rows, digest)
+	}
+	results, err := o.batchPass(cmd, tasks, connection, run, &password, rows)
+	return o.emitBatchResults(cmd, results, err)
+}
+
+func (o *options) batchPass(cmd *cobra.Command, tasks []domainTask, connection *commandSession, run func(domainTask, *options) error, password *secret.Secret, reviewed []domainTaskResult) ([]domainTaskResult, error) {
 	ctx := cmd.Context()
 	results := make([]domainTaskResult, 0, len(tasks))
 	var interrupted error
 	var phase dnsBatchPhase
-	var password secret.Secret
 	for i, task := range tasks {
 		row := domainTaskResult{Task: i + 1, Action: task.Action, Name: task.Name, CNAMEFrom: task.CNAMEFrom, State: "not_started"}
 		if ctx.Err() != nil || interrupted != nil {
@@ -147,8 +188,11 @@ func (o *options) runDomainBatch(cmd *cobra.Command, tasks []domainTask, connect
 		row.Name = task.Name
 		taskOpts := *o
 		taskOpts.deferDeployment = connection != nil
-		taskOpts.batchPassword = &password
-		taskOpts.capture = func(value any) { row.Result = value }
+		taskOpts.batchPassword = password
+		taskOpts.task = &row
+		if reviewed != nil {
+			taskOpts.expectedPlan = reviewed[i].fingerprint()
+		}
 		if o.forwardOutput == nil {
 			o.progress(cmd, "任务 %d/%d · %s · %s", i+1, len(tasks), taskAction(task.Action), task.Name)
 		}
@@ -156,8 +200,10 @@ func (o *options) runDomainBatch(cmd *cobra.Command, tasks []domainTask, connect
 		row.State = taskState(row.Result, err)
 		if err != nil {
 			row.Error = displayError(err)
-			phase.blocked = phase.blocked || task.CNAMEGroup
-			if errors.Is(err, context.Canceled) {
+			phase.blocked = phase.blocked || task.CNAMEGroup || o.apply
+			if errors.Is(err, errPlanChanged) {
+				interrupted = err
+			} else if errors.Is(err, context.Canceled) {
 				interrupted = err
 				if row.Result == nil {
 					row.State = "not_started"
@@ -167,7 +213,7 @@ func (o *options) runDomainBatch(cmd *cobra.Command, tasks []domainTask, connect
 		results = append(results, row)
 	}
 	phase.finish(cmd, o, connection, results, false)
-	return o.emitBatchResults(cmd, results, errors.Join(interrupted, ctx.Err()))
+	return results, errors.Join(interrupted, ctx.Err())
 }
 
 func (o *options) emitBatchResults(cmd *cobra.Command, results []domainTaskResult, err error) error {
@@ -193,10 +239,10 @@ func countBatchResults(results []domainTaskResult) (int, int, int) {
 		switch {
 		case row.State == "not_started":
 			pending++
-		case row.Error != "" || row.State == "partial":
-			failed++
-		default:
+		case row.Error == "" && (row.State == "complete" || row.State == "submitted" || row.State == "planned" || row.State == "unchanged"):
 			done++
+		default:
+			failed++
 		}
 	}
 	return done, failed, pending
@@ -208,10 +254,10 @@ type dnsBatchPhase struct {
 }
 
 func (p *dnsBatchPhase) flushBlockReason(o *options) string {
-	if !p.blocked || o.noDeploy {
+	if !p.blocked || !o.deploy {
 		return ""
 	}
-	if o.dryRun {
+	if !o.apply {
 		return "前序任务预检未完成，缓存预检未执行"
 	}
 	return "前序 DNS 变更尚未确认上线，缓存刷新未执行"
@@ -246,7 +292,7 @@ func (p *dnsBatchPhase) prepareDeployment(results []domainTaskResult) (changed [
 }
 
 func (p *dnsBatchPhase) finish(cmd *cobra.Command, o *options, connection *commandSession, results []domainTaskResult, beforeFlush bool) {
-	if connection == nil || o.noDeploy {
+	if connection == nil || !o.deploy {
 		return
 	}
 	changed, ordered, hasPreview := p.prepareDeployment(results)
@@ -264,7 +310,7 @@ func (p *dnsBatchPhase) finish(cmd *cobra.Command, o *options, connection *comma
 	wait := o.wait || beforeFlush
 	var deployments []deploymentResult
 	var err error
-	if !blocked && !o.dryRun {
+	if !blocked && o.apply {
 		o.deployProgress(cmd, len(changed), len(ordered))
 		err = connection.run(cmd.Context(), func(api *session) error {
 			var deployErr error
@@ -283,7 +329,7 @@ func (p *dnsBatchPhase) finish(cmd *cobra.Command, o *options, connection *comma
 		result.DeploymentBlocked = blocked
 		result.Deployments = deployments
 		switch {
-		case blocked && o.dryRun:
+		case blocked && !o.apply:
 			row.Error = "前序任务预检未完成，合并部署已暂停。"
 		case blocked:
 			result.State = "partial"
@@ -293,7 +339,7 @@ func (p *dnsBatchPhase) finish(cmd *cobra.Command, o *options, connection *comma
 			if len(deployments) == 0 {
 				row.Error = "BAM 已写入，部署尚未提交：" + displayError(err)
 			}
-		case !o.dryRun && !wait:
+		case o.apply && !wait:
 			result.State = "submitted"
 		}
 		row.State = result.State
@@ -321,41 +367,56 @@ func taskState(result any, err error) string {
 }
 
 func batchCommand(o *options) *cobra.Command {
-	cmd := command("batch <任务文件>", "按清单批量配置转发、记录或刷新缓存", 1, func(cmd *cobra.Command, args []string) (err error) {
-		tasks, err := readDomainTasks(args[0])
+	var file string
+	cmd := command("batch", "按 YAML 清单预览或执行混合变更", 0, func(cmd *cobra.Command, _ []string) error {
+		data, err := o.readInput(cmd, file)
 		if err != nil {
 			return err
 		}
-		settings, _, err := load(cmd, o)
+		tasks, err := readDomainTasks(bytes.NewReader(data))
 		if err != nil {
 			return err
 		}
-		connection := commandSession{settings: settings}
-		defer func() { err = errors.Join(err, connection.close(cmd.Context())) }()
-		for i := range tasks {
-			tasks[i].selectViews(settings.DNS)
-		}
-		tasks = expandManifestForwards(cmd, o, &connection, tasks)
-		return o.runDomainBatch(cmd, tasks, &connection, func(task domainTask, taskOpts *options) error {
-			return runDomainTask(cmd, &connection, task, taskOpts)
-		})
+		return o.runManifest(cmd, tasks)
 	})
-	cmd.Long = "按顺序执行 YAML 清单。一项失败后继续下一项。DNS 配置写入完成后合并提交部署。"
-	cmd.Example = helpExamples(
-		helpExample{"bam batch changes.yml --dry-run", "预检任务清单"},
-		helpExample{"bam batch changes.yml", "执行任务清单"},
-	)
+	cmd.Flags().StringVarP(&file, "file", "f", "", "YAML 清单文件，- 表示标准输入")
+	_ = cmd.MarkFlagRequired("file")
+	cmd.Example = helpExamples(helpExample{"bam batch -f changes.yml", "预览任务清单"}, helpExample{"bam batch -f - --apply --deploy", "读取标准输入，保存并部署"})
 	o.writeFlags(cmd)
 	o.previewFlag(cmd)
 	return cmd
 }
 
-func readDomainTasks(path string) ([]domainTask, error) {
-	input, err := os.Open(path)
+func (o *options) runManifest(cmd *cobra.Command, tasks []domainTask) (err error) {
+	settings, _, err := load(cmd, o)
 	if err != nil {
-		return nil, fmt.Errorf("无法打开任务清单：%w", err)
+		return err
 	}
-	defer input.Close()
+	connection := commandSession{settings: settings}
+	defer func() { err = errors.Join(err, connection.close(cmd.Context())) }()
+	if o.apply && !o.deploy && needsDeployment(tasks) {
+		return invalid("清单中的 DNS 变更需要先部署再刷新缓存，请加 --deploy 或拆分清单")
+	}
+	for i := range tasks {
+		tasks[i].selectViews(settings.DNS)
+	}
+	tasks = expandManifestForwards(cmd, &connection, tasks)
+	return o.runDomainBatch(cmd, tasks, &connection, func(task domainTask, opts *options) error { return runDomainTask(cmd, &connection, task, opts) })
+}
+
+func needsDeployment(tasks []domainTask) bool {
+	pending := false
+	for _, task := range tasks {
+		if task.Action != "flush" {
+			pending = true
+		} else if pending {
+			return true
+		}
+	}
+	return false
+}
+
+func readDomainTasks(input io.Reader) ([]domainTask, error) {
 	var list struct {
 		Tasks []yaml.Node `yaml:"tasks"`
 	}
@@ -383,18 +444,47 @@ func readDomainTasks(path string) ([]domainTask, error) {
 	return tasks, nil
 }
 
+// Reject nulls, permissive YAML coercions and empty selectors before defaults
+// can silently change a task's scope or select a different operation.
+func checkTaskValue(key string, value *yaml.Node) error {
+	switch key {
+	case "addresses", "servers":
+		if value.Kind != yaml.SequenceNode || len(value.Content) == 0 {
+			return invalid(key + " 必须是非空列表")
+		}
+		for _, item := range value.Content {
+			if item.ShortTag() != "!!str" || item.Value == "" {
+				return invalid(key + " 中每一项必须是非空字符串")
+			}
+		}
+	case "force", "follow_cname", "replace", "external", "override":
+		if value.ShortTag() != "!!bool" {
+			return invalid(key + " 必须是 true 或 false")
+		}
+	case "ttl", "view":
+		if value.ShortTag() != "!!int" {
+			return invalid(key + " 必须是整数")
+		}
+	default:
+		if value.ShortTag() != "!!str" || value.Value == "" {
+			return invalid("清单中的字段必须是非空字符串")
+		}
+	}
+	return nil
+}
+
 func (t *domainTask) validateFields(node yaml.Node) error {
-	var view, group *yaml.Node
+	var view, group bool
 	for i := 0; i < len(node.Content); i += 2 {
-		key := node.Content[i].Value
+		key, value := node.Content[i].Value, node.Content[i+1]
+		if err := checkTaskValue(key, value); err != nil {
+			return err
+		}
 		switch key {
 		case "action", "name":
 			continue
 		case "servers":
 			if t.Action == "flush" {
-				if len(t.Servers) == 0 {
-					return invalid("servers 必须至少指定一台缓存服务器，省略该字段时使用配置中的服务器")
-				}
 				continue
 			}
 		case "profile", "follow_cname":
@@ -405,9 +495,9 @@ func (t *domainTask) validateFields(node yaml.Node) error {
 			if t.Action == "forward" || t.Action == "record" {
 				switch key {
 				case "view":
-					view = node.Content[i+1]
+					view = true
 				case "view_group":
-					group = node.Content[i+1]
+					group = true
 				}
 				continue
 			}
@@ -418,19 +508,13 @@ func (t *domainTask) validateFields(node yaml.Node) error {
 		}
 		return invalid(fmt.Sprintf("此任务不支持字段 %q", key))
 	}
-	if view != nil && view.ShortTag() != "!!int" {
-		return invalid("清单中的 view 必须是正整数")
-	}
-	if group != nil && group.ShortTag() != "!!str" {
-		return invalid("清单中的 view_group 必须是视图组名称")
-	}
-	return t.scope().validate(view != nil, group != nil)
+	return t.scope().validate(view, group)
 }
 
 func runDomainTask(cmd *cobra.Command, connection *commandSession, task domainTask, opts *options) error {
 	switch task.Action {
 	case "flush":
-		run, err := opts.cacheOperation(cmd, connection.settings.SSH, task.Servers, opts.dryRun)
+		run, err := opts.cacheOperation(cmd, connection.settings.SSH, task.Servers)
 		if err != nil {
 			return err
 		}

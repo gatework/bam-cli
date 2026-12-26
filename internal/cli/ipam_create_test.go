@@ -44,7 +44,7 @@ func TestReservationConversionRechecksCurrentLease(t *testing.T) {
 				}
 			})
 			code, out, errs := invoke(t, path, "dhcp", "reservation", "add", "192.0.2.15",
-				"--mac", "02:00:00:00:00:01", "--name", "printer", "--no-deploy")
+				"--mac", "02:00:00:00:00:01", "--name", "printer", "--apply")
 			if tc.current == lease {
 				if code != 0 || writes.Load() != 1 {
 					t.Fatalf("exit %d, writes %d, result %s, stderr %s", code, writes.Load(), out, errs)
@@ -66,7 +66,7 @@ func TestReservationCreationRequiresConsistentReceipt(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path, calls := mockDHCPTargets(t, map[string]string{post: tc.reply}, "")
-			code, out, errs := invoke(t, path, "dhcp", "reservation", "add", "192.0.2.40", "--mac", "02:00:00:00:00:40")
+			code, out, errs := invoke(t, path, "dhcp", "reservation", "add", "192.0.2.40", "--mac", "02:00:00:00:00:40", "--apply", "--deploy")
 			if writes := writeCalls(calls()); code != 1 || !slices.Equal(writes, []string{post}) ||
 				!strings.Contains(out, `"state":"unconfirmed"`) || !strings.Contains(out, `"id":64`) {
 				t.Fatalf("exit %d, writes %v, result %s, stderr %s", code, writes, out, errs)
@@ -93,10 +93,10 @@ func TestDHCPPoolStopsAfterMismatchedIPAMCreate(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			replies := map[string]string{"GET /networks": resourcePage(), tc.route: tc.reply}
-			args := []string{"dhcp-pool", "add", dhcpCIDR}
+			args := []string{"dhcp-pool", "add", dhcpCIDR, "--apply", "--deploy"}
 			if tc.route == blockPost {
 				replies["GET /blocks"] = resourcePage()
-				args = append(args, "--no-deploy")
+				args = args[:len(args)-1]
 			}
 			path, requests := mockDHCPTargets(t, replies, "")
 			code, out, errs := invoke(t, path, args...)
@@ -139,7 +139,7 @@ func TestDHCPPoolAcceptsEquivalentCreatedBlockRange(t *testing.T) {
 		"GET /blocks":                   resourcePage(),
 		"POST /configurations/1/blocks": block,
 	}, "")
-	code, out, errs := invoke(t, path, "dhcp-pool", "add", dhcpCIDR, "--no-deploy")
+	code, out, errs := invoke(t, path, "dhcp-pool", "add", dhcpCIDR, "--apply")
 	var change struct{ State string }
 	if code != 0 || json.Unmarshal([]byte(out), &change) != nil || change.State != "complete" {
 		t.Fatalf("exit %d, stdout %s, stderr %s", code, out, errs)

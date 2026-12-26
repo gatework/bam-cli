@@ -36,8 +36,8 @@ func TestCacheProcessBoundsPTYAndContinues(t *testing.T) {
 	config := cacheConfig(t, signer, first, second)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, binary, "--config", config, "--json", "--quiet", "dns", "cache", "flush", "app.example.test")
-	cmd.Env = append(os.Environ(), "BAM_SSH_PASSWORD=")
+	cmd := exec.CommandContext(ctx, binary, "--config", config, "--json", "--quiet", "dns-flush", "--apply", "app.example.test")
+	cmd.Env = append(os.Environ(), "BAM_SSH_PASSWORD=fixture-auth")
 	output, err := cmd.Output()
 	if exit, ok := errors.AsType[*exec.ExitError](err); !ok || exit.ExitCode() != 1 {
 		t.Fatalf("cache exit %v, output %s", err, output)
@@ -48,7 +48,7 @@ func TestCacheProcessBoundsPTYAndContinues(t *testing.T) {
 		t.Fatal("first server never reached PTY setup")
 	}
 	var results []struct{ State, Reason string }
-	decodeResult(t, output, "bam.dns.cache.flush.v1", &results)
+	decodeResult(t, output, "bam.dns-flush.v1", &results)
 	if len(results) != 2 || results[0].State != "unconfirmed" || results[0].Reason != "context deadline exceeded" || results[1].State != "flushed" {
 		t.Fatalf("unexpected cache results: %+v", results)
 	}
@@ -118,7 +118,7 @@ func cacheConfig(t *testing.T, signer ssh.Signer, first, second string) string {
 	if err := os.WriteFile(filepath.Join(dir, "known_hosts"), []byte(hosts), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	profile := fmt.Sprintf("ssh:\n  username: test\n  password: fixture-auth\n  known_hosts: known_hosts\n  host_timeout: 1s\n  hosts: [%q, %q]\n", first, second)
+	profile := fmt.Sprintf("ssh:\n  username: test\n  known_hosts: known_hosts\n  host_timeout: 1s\n  hosts: [%q, %q]\n", first, second)
 	path := filepath.Join(dir, "bam.yml")
 	if err := os.WriteFile(path, []byte(profile), 0o600); err != nil {
 		t.Fatal(err)
@@ -160,8 +160,8 @@ func TestCacheBatchContinuesAfterFlushFailure(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, binary, "--config", config, "--json", "--quiet",
-		"flush", "bad.example.test", "app.example.test", "--server", second)
-	cmd.Env = append(os.Environ(), "BAM_SSH_PASSWORD=")
+		"dns-flush", "--apply", "bad.example.test", "app.example.test", "--server", second)
+	cmd.Env = append(os.Environ(), "BAM_SSH_PASSWORD=fixture-auth")
 	output, err := cmd.Output()
 	if exit, ok := errors.AsType[*exec.ExitError](err); !ok || exit.ExitCode() != 1 {
 		t.Fatalf("cache batch exit %v, output %s", err, output)
@@ -170,7 +170,7 @@ func TestCacheBatchContinuesAfterFlushFailure(t *testing.T) {
 		Name, State string
 		Result      []struct{ State string }
 	}
-	decodeResult(t, output, "bam.flush.v1", &results)
+	decodeResult(t, output, "bam.dns-flush.v1", &results)
 	if len(results) != 2 || results[0].Name != "bad.example.test" || results[0].State != "unconfirmed" ||
 		results[1].Name != "app.example.test" || results[1].State != "complete" ||
 		len(results[1].Result) != 1 || results[1].Result[0].State != "flushed" {
@@ -210,8 +210,8 @@ func TestCacheRefreshesKeysOnlyForConfiguredProxy(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cmd := exec.CommandContext(t.Context(), binary, "--config", config, "--json", "--quiet", "flush", "app.example.test", "--dry-run")
-	cmd.Env = append(os.Environ(), "BAM_SSH_PASSWORD=")
+	cmd := exec.CommandContext(t.Context(), binary, "--config", config, "--json", "--quiet", "dns-flush", "app.example.test")
+	cmd.Env = append(os.Environ(), "BAM_SSH_PASSWORD=fixture-auth")
 	output, err := cmd.Output()
 	if exit, ok := errors.AsType[*exec.ExitError](err); !ok || exit.ExitCode() != 1 {
 		t.Fatalf("mixed result: %v, %s", err, output)
@@ -220,9 +220,17 @@ func TestCacheRefreshesKeysOnlyForConfiguredProxy(t *testing.T) {
 		State, Reason string
 		HostName      string `json:"host_name"`
 	}
-	decodeResult(t, output, "bam.flush.v1", &rows)
-	if len(rows) != 2 || rows[0].State != "planned" || rows[0].HostName != "primary" || rows[1].Reason != "ssh: changed_host_key" {
+	decodeResult(t, output, "bam.dns-flush.v1", &rows)
+	if len(rows) != 2 || rows[0].Reason != "ssh: changed_host_key" || rows[0].HostName != "primary" || rows[1].Reason != "ssh: changed_host_key" {
 		t.Fatalf("unexpected results: %+v", rows)
+	}
+	if before, err := os.ReadFile(dedicated); err != nil || string(before) != oldLine+"\n" {
+		t.Fatal("preview changed trusted keys")
+	}
+	apply := exec.CommandContext(t.Context(), binary, "--config", config, "--json", "--quiet", "dns-flush", "app.example.test", "--apply", "--server", proxy)
+	apply.Env = cmd.Env
+	if output, err := apply.CombinedOutput(); err != nil {
+		t.Fatalf("apply: %v %s", err, output)
 	}
 	current, err := os.ReadFile(dedicated)
 	if err != nil {

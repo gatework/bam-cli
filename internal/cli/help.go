@@ -3,32 +3,40 @@ package cli
 import (
 	"fmt"
 	"strings"
+	"text/template"
 
 	"github.com/spf13/cobra"
 )
 
-const chineseUsage = `用法
-  {{.UseLine}}{{if .HasAvailableFlags}} [选项]{{end}}{{if not .HasParent}}
-  {{.CommandPath}} <IP地址> [选项]{{end}}{{if .HasAvailableSubCommands}}
-  {{.CommandPath}} <子命令> [选项]{{end}}{{if .HasAvailableSubCommands}}{{if not .Groups}}
+const chineseUsage = `{{if .HasParent}}用法
+  {{.UseLine}}{{if .HasAvailableFlags}} [选项]{{end}}{{if .HasAvailableSubCommands}}
+  {{.CommandPath}} <子命令> [选项]
 
-可用命令{{range .Commands}}{{if (or .IsAvailableCommand (eq .Name "help"))}}
-  {{rpad .Name .NamePadding}} {{.Short}}{{end}}{{end}}{{end}}{{range $group := .Groups}}
-
-{{$group.Title}}{{range $.Commands}}{{if and .IsAvailableCommand (eq .GroupID $group.ID)}}
-  {{rpad .Name .NamePadding}} {{.Short}}{{end}}{{end}}{{end}}{{end}}{{if .HasAvailableLocalFlags}}
-
-选项
-{{.LocalFlags.FlagUsages | trimTrailingWhitespaces}}{{end}}{{if .HasAvailableInheritedFlags}}
-
-全局选项
-{{.InheritedFlags.FlagUsages | trimTrailingWhitespaces}}{{end}}{{if .HasAvailableSubCommands}}
-
-运行 {{.CommandPath}} <子命令> --help 查看详细用法。{{end}}{{if not .HasParent}}
-运行 bam --example 查看常用命令示例。{{else if .HasExample}}
+可用命令{{range .Commands}}{{if .IsAvailableCommand}}
+  {{rpad .Name .NamePadding}} {{.Short}}{{end}}{{end}}{{end}}{{if .HasExample}}
 
 示例
-{{.Example}}{{end}}
+{{.Example}}{{end}}{{else}}用法
+  bam <命令> [参数] [选项]{{range $group := .Groups}}
+
+{{$group.Title}}{{range $.Commands}}{{if and .IsAvailableCommand (eq .GroupID $group.ID)}}
+  {{rpad .Name .NamePadding}} {{.Short}}{{end}}{{end}}{{if eq $group.ID "daily"}}
+
+示例
+{{$.Example}}
+
+变更默认仅预览。加 --apply 保存到 BAM，加 --apply --deploy 保存并部署。
+删除或替换需二次确认。脚本请用 --confirm 传入预览摘要。{{end}}{{end}}
+
+运行 bam help <命令> 查看参数和示例。{{end}}{{if .HasAvailableLocalFlags}}
+
+选项
+{{.LocalFlags.FlagUsages | options}}{{end}}{{if .HasAvailableInheritedFlags}}
+
+全局选项
+{{.InheritedFlags.FlagUsages | options}}{{end}}{{if and .HasParent .HasAvailableSubCommands}}
+
+运行 {{.CommandPath}} <子命令> --help 查看详细用法。{{end}}
 `
 
 type helpExample struct {
@@ -53,8 +61,21 @@ var placeholders = strings.NewReplacer(
 	"<task-id>", "<任务ID>", "<cidr>", "<网段CIDR>", "<cidr-or-ip>", "<网段CIDR或IP>",
 )
 
+// A local template keeps help formatting isolated from other embedded CLIs.
+var usage = template.Must(template.New("bam").Funcs(template.FuncMap{
+	"rpad": func(name string, width int) string { return fmt.Sprintf("%-*s", width, name) },
+	"options": func(text string) string {
+		// Leave value-bearing flags intact. A boolean needs only its name.
+		const suffix = "[=true|false]"
+		text = strings.ReplaceAll(text, suffix, strings.Repeat(" ", len(suffix)))
+		return strings.TrimRight(strings.ReplaceAll(text, "(default true)", "（默认开启）"), " \n")
+	},
+}).Parse(chineseUsage))
+
 func configureChineseHelp(root *cobra.Command) {
-	root.SetUsageTemplate(chineseUsage)
+	root.SetUsageFunc(func(cmd *cobra.Command) error {
+		return usage.Execute(cmd.OutOrStderr(), cmd)
+	})
 	root.SetVersionTemplate("{{.Name}} 版本 {{.Version}}\n")
 	root.InitDefaultVersionFlag()
 	if flag := root.Flags().Lookup("version"); flag != nil {
@@ -62,6 +83,10 @@ func configureChineseHelp(root *cobra.Command) {
 	}
 	root.InitDefaultHelpCmd()
 	root.InitDefaultCompletionCmd()
+	_ = root.RegisterFlagCompletionFunc("format", cobra.FixedCompletions(
+		[]cobra.Completion{"text", "json"}, cobra.ShellCompDirectiveNoFileComp,
+	))
+	_ = root.MarkPersistentFlagFilename("config", "yaml", "yml")
 	for _, cmd := range root.Commands() {
 		if cmd.Name() == "help" || cmd.Name() == "completion" {
 			cmd.GroupID = "tools"
@@ -73,6 +98,12 @@ func configureChineseHelp(root *cobra.Command) {
 func localizeHelp(cmd *cobra.Command) {
 	cmd.Use = placeholders.Replace(cmd.Use)
 	cmd.DisableFlagsInUseLine = true
+	if cmd.ValidArgsFunction == nil {
+		cmd.ValidArgsFunction = cobra.NoFileCompletions
+	}
+	if cmd.Flags().Lookup("file") != nil {
+		_ = cmd.MarkFlagFilename("file")
+	}
 	cmd.InitDefaultHelpFlag()
 	if flag := cmd.Flags().Lookup("help"); flag != nil {
 		flag.Usage = "显示帮助"
@@ -86,13 +117,13 @@ func localizeHelp(cmd *cobra.Command) {
 		cmd.RunE = func(cmd *cobra.Command, args []string) error {
 			target, remaining, err := cmd.Root().Find(args)
 			if err != nil || len(remaining) > 0 {
-				return invalid(fmt.Sprintf("未知帮助主题 %q", strings.Join(args, " ")))
+				return invalid("未知帮助主题。运行 bam help 查看命令列表")
 			}
 			return target.Help()
 		}
 	case "completion":
 		cmd.Args = argsCount(0)
-		cmd.RunE = func(cmd *cobra.Command, _ []string) error { return cmd.Help() }
+		cmd.RunE = groupHelp
 		cmd.Short = "生成 Shell 补全脚本"
 		cmd.Long = "选择 Shell 并生成命令补全脚本。可用 Shell 包括 bash、zsh、fish 和 powershell。"
 	case "bash", "zsh", "fish", "powershell":
@@ -116,8 +147,8 @@ func argsCount(count int) cobra.PositionalArgs {
 			return nil
 		}
 		if count == 0 && cmd.HasSubCommands() {
-			return invalid(fmt.Sprintf("未知子命令 %q，请运行 %s --help 查看可用命令", args[0], cmd.CommandPath()))
+			return invalid(fmt.Sprintf("未知子命令。运行 %s --help 查看可用命令", cmd.CommandPath()))
 		}
-		return invalid(fmt.Sprintf("需要 %d 个位置参数，收到 %d 个。请运行 %s --help 查看用法", count, len(args), cmd.CommandPath()))
+		return invalid(fmt.Sprintf("需要 %d 个参数，收到 %d 个。用法：%s", count, len(args), cmd.UseLine()))
 	}
 }

@@ -4,6 +4,8 @@ declared:
   - ./cmd/bam
   - ./internal/cli
   - ./internal/workflow
+  - ./internal/appliance
+  - ./internal/report
   - ./internal/cache
   - ./internal/config
 
@@ -13,8 +15,14 @@ rules:
     only_local: [./internal/cli, ./internal/cache]
   - name: CLI consumes the cache workflow and settings
     packages: [./internal/cli]
-    only_local: [./internal/cache, ./internal/config, ./internal/workflow, ./registration]
+    only_local: [./internal/report, ./internal/appliance, ./internal/cache, ./internal/config, ./internal/workflow, ./registration]
     deny: [github.com/gatework/net-connector/...]
+  - name: connections consume settings
+    packages: [./internal/appliance]
+    only_local: [./internal/config]
+  - name: presentation remains independent of command handlers
+    packages: [./internal/report]
+    deny: [./internal/cli, github.com/spf13/cobra]
   - name: cache consumes settings and transport
     packages: [./internal/cache]
     only_local: [./internal/config]

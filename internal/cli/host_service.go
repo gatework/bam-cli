@@ -124,6 +124,9 @@ func (s *hostService) Address(ctx context.Context, req workflow.HostRequest, net
 }
 
 func (s *hostService) Allocate(ctx context.Context, req workflow.HostRequest, network int64) (workflow.HostIP, error) {
+	if err := s.checkNetwork(ctx, req, network, req.IP); err != nil {
+		return workflow.HostIP{}, err
+	}
 	items := ipam.New(s.api.client).Addresses(network)
 	var addr ipam.Address
 	var err error
@@ -143,6 +146,9 @@ func (s *hostService) Allocate(ctx context.Context, req workflow.HostRequest, ne
 }
 
 func (s *hostService) Attach(ctx context.Context, req workflow.HostRequest, v workflow.HostView, ip workflow.HostIP) (int64, error) {
+	if err := s.checkNetwork(ctx, req, s.network.ID, ip.IP); err != nil {
+		return 0, err
+	}
 	if v.RecordID > 0 {
 		r, err := dns.New(s.api.client).RecordsForAddress(ip.ID).Link(ctx, dns.RecordTarget{ID: v.RecordID, Type: dns.Host})
 		return r.ID, err
@@ -152,15 +158,32 @@ func (s *hostService) Attach(ctx context.Context, req workflow.HostRequest, v wo
 		return 0, workflow.VerificationError{BeforeWrite: true, Err: errors.Join(err, fmt.Errorf("无法确认 DNS 区域 %d", v.ZoneID))}
 	}
 	spec := dns.HostRecordSpec{Name: recordOwner(&z, req.Name), Addresses: []netip.Addr{ip.IP}, ReverseRecord: v.PTR}
-	r, err := createDNSRecord(ctx, s.api.client, &options{}, z, req.Name, spec)
+	r, err := s.api.createDNSRecord(ctx, &options{}, z, req.Name, spec)
 	return r.ID, err
+}
+
+// A view preflight can outlive a network reassignment. Check the actual
+// parent before dispatch and distinguish that read from an uncertain write.
+func (s *hostService) checkNetwork(ctx context.Context, req workflow.HostRequest, network int64, ip netip.Addr) error {
+	n, err := bam.NewCollection[ipam.Network](s.api.client, "networks").Get(ctx, network)
+	if err == nil {
+		err = s.api.checkNetworkScope(n, s.network)
+	}
+	if err == nil && ip.IsValid() && !usableHost(req, ip, n.Gateway) {
+		err = errors.New("网段网关或可用地址范围已变化，请重新核对主机地址")
+	}
+	if err != nil {
+		return workflow.VerificationError{BeforeWrite: true, Err: err}
+	}
+	s.network = n
+	return nil
 }
 
 func (s *hostService) zone(ctx context.Context, req workflow.HostRequest, view int64) (dns.Zone, error) {
 	if err := s.api.verifyView(ctx, view); err != nil {
 		return dns.Zone{}, err
 	}
-	z, err := containingZone(ctx, s.api.client, view, req.Name)
+	z, err := s.api.containingZone(ctx, view, req.Name)
 	if err != nil {
 		return dns.Zone{}, err
 	}
