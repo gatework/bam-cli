@@ -188,12 +188,14 @@ func TestOutputFormatWithOfflineConfiguration(t *testing.T) {
 	for _, flags := range [][]string{{"--json"}, {"--format", "json"}} {
 		code, out, errs := invokeHuman(t, path, append([]string{"config", "show"}, flags...)...)
 		var doc struct {
+			Operation string
+			Version   int `json:"result_version"`
 			Schema    string
 			Generated time.Time
 			Result    json.RawMessage
 		}
 		if err := json.Unmarshal([]byte(out), &doc); err != nil || code != 0 || errs != "" ||
-			doc.Schema != "bam.config.show.v1" || doc.Generated.IsZero() || !bytes.Contains(doc.Result, []byte("operator")) {
+			doc.Schema != "gatework.operation.v2" || doc.Operation != "bam.config.show" || doc.Version != 1 || doc.Generated.IsZero() || !bytes.Contains(doc.Result, []byte("operator")) {
 			t.Fatalf("%v: exit %d, stdout %q, stderr %q, decode %v", flags, code, out, errs, err)
 		}
 		if result != "" && result != string(doc.Result) {

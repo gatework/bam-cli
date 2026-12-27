@@ -11,7 +11,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/gatework/bam/deployment"
-	ncli "github.com/gatework/netops/cli"
+	ncli "github.com/gatework/netops/v2/cli"
 )
 
 type deployRequest struct {

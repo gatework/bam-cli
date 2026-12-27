@@ -18,9 +18,9 @@ import (
 	"github.com/gatework/bam/dhcp"
 	"github.com/gatework/bam/dns"
 	"github.com/gatework/bam/ipam"
-	ncli "github.com/gatework/netops/cli"
-	"github.com/gatework/netops/secret"
-	"github.com/gatework/netops/term"
+	ncli "github.com/gatework/netops/v2/cli"
+	"github.com/gatework/netops/v2/secret"
+	"github.com/gatework/netops/v2/term"
 )
 
 type usageError struct{ error }

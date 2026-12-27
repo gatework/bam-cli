@@ -15,10 +15,10 @@ import (
 
 	"github.com/gatework/bam"
 	"github.com/gatework/bam/dns"
-	"github.com/gatework/netops/bootstrap"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/inventory"
+	"github.com/gatework/netops/v2/bootstrap"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/inventory"
 )
 
 // A staged edit updates one existing object. A separate deployment would apply

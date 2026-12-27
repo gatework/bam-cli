@@ -1,6 +1,6 @@
 package operator
 
-import native "github.com/gatework/netops/operator"
+import native "github.com/gatework/netops/v2/operator"
 
 // Keep the reviewed grants independent of command discovery. New operations
 // stay private until their side effects and resource scope have been reviewed.

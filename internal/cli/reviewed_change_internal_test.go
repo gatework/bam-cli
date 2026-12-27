@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gatework/netops/apply"
-	"github.com/gatework/netops/lease"
+	"github.com/gatework/netops/v2/apply"
+	"github.com/gatework/netops/v2/lease"
 )
 
 type releaseStore struct {

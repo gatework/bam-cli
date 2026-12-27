@@ -8,7 +8,7 @@ import (
 	"maps"
 	"slices"
 
-	"github.com/gatework/netops/term"
+	"github.com/gatework/netops/v2/term"
 )
 
 // WriteFacts prints public snapshot fields deterministically, preserving large IDs.

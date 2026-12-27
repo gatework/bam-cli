@@ -7,7 +7,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	op "github.com/gatework/netops/operator"
+	op "github.com/gatework/netops/v2/operator"
 )
 
 // OperatorCommands returns a fresh command tree for operation discovery.

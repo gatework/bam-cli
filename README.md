@@ -2,9 +2,9 @@
 
 `bam` 是管理 BlueCat Address Manager（BAM）和 DNS/DHCP Server（BDDS）的 Go 命令行工具，以 BAM 9.6 REST v2 为基线。
 
-## 从 v0.5 升级
+## 升级到 v0.8.0
 
-本版继续使用 BAM SDK v0.6.0，私有数据改用 [netops v1 目录](https://github.com/gatework/netops/blob/v1.1.0/docs/v1.md)。切换前保留原程序和原数据，按原回执核实未决变更。新目录没有旧回执时，先回读 BAM 核对状态，避免重复写入。
+本版继续使用 BAM SDK v0.6.0，设备缓存、批次和执行记录改用 [NetOps v2 隔离目录](https://github.com/gatework/netops/blob/v2.2.0/docs/v2.md)。切换前保留原程序和原数据，按原回执核实未决变更。新目录没有旧回执时，先回读 BAM 核对状态，避免重复写入。
 
 ## 常用操作
 
@@ -177,9 +177,9 @@ tasks:
 
 ## 脚本与验收
 
-使用 `--json` 或 `--format json` 输出单份 JSON 文档，脚本可读取 `schema`、`generated`、`status`、`issues` 和 `result`。`--json` 会关闭交互和进度提示。文本输出可用 `--quiet` 隐藏进度和提示，`--no-input` 禁用交互，`--timeout 30s` 为整条命令设置超时。
+使用 `--json` 或 `--format json` 输出单份 JSON 文档，外层使用 `gatework.operation.v2`。脚本按 `operation` 和 `result_version` 解析业务结果，检查 `status`、`issues`、`evidence` 和 `result`。部分成功返回 `partial` 和非零退出码。`--json` 会关闭交互和进度提示。文本输出可用 `--quiet` 隐藏进度和提示，`--no-input` 禁用交互，`--timeout 30s` 为整条命令设置超时。
 
-`bam dns NAME` 和 `bam dns lookup NAME` 共用 `bam.dns.lookup.v1` 结果和快照，每项包含域名、视图和记录。单独读取记录列表可用 `bam dns record list NAME`。离线查询缺少快照时，可查看 `next_actions` 的联机查询建议。
+`bam dns NAME` 和 `bam dns lookup NAME` 共用 `bam.dns.lookup` 操作（结果版本 1）和快照，每项包含域名、视图和记录。单独读取记录列表可用 `bam dns record list NAME`。离线查询缺少快照时，可查看 `next_actions` 的联机查询建议。
 
 退出码 `0` 表示命令完成，`1` 表示失败或结果未确认，`2` 表示参数或配置错误，`130` 表示操作中断。遇到失败或中断时先检查已有结果，避免重复提交。针对单对象的独立审批流程见 `bam help change`。
 

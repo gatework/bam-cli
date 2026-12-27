@@ -9,9 +9,9 @@ import (
 	"time"
 
 	"github.com/gatework/bam/deployment"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/store"
-	"github.com/gatework/netops/store/journal"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/store"
+	"github.com/gatework/netops/v2/store/journal"
 )
 
 // RunHost serializes one owner and subnet across view selections. Only an

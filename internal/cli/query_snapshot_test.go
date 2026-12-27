@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"github.com/gatework/bam-cli/operator"
-	op "github.com/gatework/netops/operator"
+	op "github.com/gatework/netops/v2/operator"
 )
 
 func TestOfflineMissRefreshesOriginalScope(t *testing.T) {
@@ -58,11 +58,11 @@ func TestOfflineMissRefreshesOriginalScope(t *testing.T) {
 			}
 			code, out, diag = invokeNative(t, path, args[1:]...)
 			after := requests.Load()
-			if code != 0 || after <= before || !strings.Contains(out, `"source": "collected"`) {
+			if code != 0 || after <= before || evidenceSource(t, out) != "collected" {
 				t.Fatalf("refresh %q: %d %s %s", args, code, out, diag)
 			}
 			code, out, diag = invokeNative(t, path, offline...)
-			if code != 0 || requests.Load() != after || !strings.Contains(out, `"source": "stored"`) {
+			if code != 0 || requests.Load() != after || evidenceSource(t, out) != "stored" {
 				t.Fatalf("replay %q: %d %s %s", offline, code, out, diag)
 			}
 			code, out, diag = invokeNative(t, path, slices.Concat(tc.other, []string{"--json", "--offline"})...)
@@ -91,10 +91,10 @@ func TestLinkedReadNeedsExplicitRefreshAndNeverFallsBack(t *testing.T) {
 		id, status string
 		calls      int32
 	}{
-		{"bam.bdds", "incomplete", 0},
+		{"bam.bdds", "partial", 0},
 		{"bam.bdds.refresh", "ok", 1},
 		{"bam.bdds", "ok", 1},
-		{"bam.bdds.refresh", "incomplete", 2},
+		{"bam.bdds.refresh", "failed", 2},
 		{"bam.bdds", "ok", 2},
 	} {
 		doc, err := reg.Call(t.Context(), tc.id, map[string]any{"detail": true}, op.Grants{"collect": true})
@@ -103,10 +103,47 @@ func TestLinkedReadNeedsExplicitRefreshAndNeverFallsBack(t *testing.T) {
 		}
 	}
 	t.Setenv("BAM_BEARER_TOKEN", "")
-	if code, out, diag := invokeNative(t, path, "bdds", "--json", "--detail"); code == 0 || strings.Contains(out, `"source": "stored"`) {
+	if code, out, diag := invokeNative(t, path, "bdds", "--json", "--detail"); code == 0 || evidenceSource(t, out) == "stored" {
 		t.Fatalf("live query fell back to old data: %s %s", out, diag)
 	}
-	if code, out, diag := invokeNative(t, path, "bdds", "--offline", "--json", "--detail"); code != 0 || !strings.Contains(out, `"source": "stored"`) {
+	if code, out, diag := invokeNative(t, path, "bdds", "--offline", "--json", "--detail"); code != 0 || evidenceSource(t, out) != "stored" {
 		t.Fatalf("offline query required authentication: %s %s", out, diag)
 	}
+}
+
+func evidenceSource(t *testing.T, raw string) string {
+	t.Helper()
+	var doc struct {
+		Schema   string
+		Evidence json.RawMessage
+	}
+	if err := json.Unmarshal([]byte(raw), &doc); err != nil || doc.Schema != "gatework.operation.v2" {
+		t.Fatalf("invalid operation JSON: %v", err)
+	}
+	if string(doc.Evidence) == "[]" {
+		return ""
+	}
+	var source struct{ Source string }
+	if err := json.Unmarshal(doc.Evidence, &source); err != nil {
+		t.Fatalf("invalid evidence: %v", err)
+	}
+	return source.Source
+}
+
+func hasView(t *testing.T, raw string, id int) bool {
+	t.Helper()
+	var doc struct {
+		Result []struct {
+			ID int `json:"view_id"`
+		}
+	}
+	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range doc.Result {
+		if item.ID == id {
+			return true
+		}
+	}
+	return false
 }

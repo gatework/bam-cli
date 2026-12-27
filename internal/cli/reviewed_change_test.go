@@ -12,10 +12,10 @@ import (
 	"testing"
 
 	"github.com/gatework/bam-cli/operator"
-	"github.com/gatework/netops/bootstrap"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/store"
+	"github.com/gatework/netops/v2/bootstrap"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/store"
 )
 
 type stagedBAM struct {
@@ -188,4 +188,55 @@ func testStagedSave(t *testing.T, failRelease bool) {
 		return
 	}
 	t.Fatal("missing BAM change provider")
+}
+
+func TestInvalidReviewReferenceBeforeConfiguration(t *testing.T) {
+	t.Parallel()
+	attempt := strings.Repeat("a", 32)
+	for _, args := range [][]string{
+		{"--show", attempt}, {"--verify", attempt + attempt}, {"--verify", strings.ToUpper(attempt)},
+		{"--verify", attempt, "--view", "5"}, {"--show", attempt + attempt, "--scope", "future"},
+	} {
+		code, body, _ := invokeHuman(t, filepath.Join(t.TempDir(), "missing"), append([]string{"change", "--json"}, args...)...)
+		var doc struct{ Status, Operation string }
+		if code != 2 || json.Unmarshal([]byte(body), &doc) != nil || doc.Status != "invalid" || doc.Operation != "bam.change."+args[0][2:] {
+			t.Fatalf("%v code=%d %s", args, code, body)
+		}
+	}
+}
+
+func TestMalformedActionsHaveNoSideEffects(t *testing.T) {
+	var calls atomic.Int32
+	path, _ := mockBAM(t, func(w http.ResponseWriter, _ *http.Request) { calls.Add(1); w.WriteHeader(http.StatusBadRequest) })
+	profile, data := t.TempDir(), t.TempDir()
+	t.Setenv("GATEWORK_CONFIG_HOME", profile)
+	t.Setenv("GATEWORK_DATA_HOME", data)
+	root := filepath.Join(profile, "environments")
+	if err := os.Mkdir(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "lab.yml"), []byte("inventory: devices.yml\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "devices.yml"), []byte("devices: [{id: bam, mgmt: 127.0.0.1, platform: bam}]\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	digest := strings.Repeat("a", 64)
+	for _, args := range [][]string{
+		{"--plan=false"}, {"--apply="}, {"--show="}, {"--verify="}, {"--verify", digest}, {"--show", digest, "--confirm", digest},
+		{"--apply", digest}, {"--apply", digest, "--confirm", digest[:12]}, {"--apply", digest, "--confirm", strings.Repeat("b", 64)},
+		{"--apply", digest[:12], "--confirm", digest[:12]}, {"plan"}, {"show", digest}, {"apply", digest, "--confirm", digest}, {"verify", digest[:32]},
+	} {
+		code, body, _ := invokeHuman(t, path, append([]string{"change", "--environment", "lab", "--json"}, args...)...)
+		var doc struct {
+			Status string
+			Issues []struct{ Code string }
+		}
+		if code != 2 || json.Unmarshal([]byte(body), &doc) != nil || doc.Status != "invalid" || len(doc.Issues) != 1 || doc.Issues[0].Code != "invalid_arguments" {
+			t.Fatalf("%v: %d %s", args, code, body)
+		}
+	}
+	if files, err := os.ReadDir(data); err != nil || len(files) != 0 || calls.Load() != 0 {
+		t.Fatalf("%d calls, %v files: %v", calls.Load(), files, err)
+	}
 }

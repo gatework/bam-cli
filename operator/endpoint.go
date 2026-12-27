@@ -9,7 +9,7 @@ import (
 	"slices"
 	"strings"
 
-	op "github.com/gatework/netops/operator"
+	op "github.com/gatework/netops/v2/operator"
 )
 
 // OperationsForEnvironment exposes BAM tasks against the server's selected evidence

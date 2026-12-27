@@ -6,8 +6,8 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/gatework/bam-cli/internal/config"
-	"github.com/gatework/netops/bootstrap"
-	"github.com/gatework/netops/store/environment"
+	"github.com/gatework/netops/v2/bootstrap"
+	"github.com/gatework/netops/v2/store/environment"
 )
 
 // A command resolves its environment once. Address replay only needs the

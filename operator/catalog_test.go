@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"github.com/gatework/bam-cli/operator"
-	op "github.com/gatework/netops/operator"
+	op "github.com/gatework/netops/v2/operator"
 )
 
 func TestCatalogSeparatesReadRefreshAndPreview(t *testing.T) {
@@ -109,6 +109,39 @@ func TestLinkedReadsExecuteOfflineAndRecordGetRequiresZone(t *testing.T) {
 	for _, id := range []string{"bam.dns.record.get", "bam.dns.record.get.refresh"} {
 		if err := reg.ValidateArguments(id, map[string]any{"id": "1"}); !errors.Is(err, op.ErrArguments) {
 			t.Errorf("%s accepted a record ID with no parent zone: %v", id, err)
+		}
+	}
+}
+
+func TestChangeReviewReferences(t *testing.T) {
+	t.Parallel()
+	attempt := strings.Repeat("a", 32)
+	for _, ops := range [][]op.Operation{operator.Operations(), operator.OperationsForEnvironment("lab", "")} {
+		reg, err := op.NewRegistry(ops)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, action := range []string{"show", "verify"} {
+			id := "bam.change." + action
+			item, ok := reg.Lookup(id)
+			if !ok {
+				t.Fatal(id)
+			}
+			for _, ref := range []string{attempt, attempt + attempt, strings.ToUpper(attempt), ""} {
+				args := map[string]any{"reference": ref}
+				good := action == "show" && ref == attempt+attempt || action == "verify" && ref == attempt
+				if err := reg.ValidateArguments(id, args); (err == nil) != good {
+					t.Fatalf("%s %q validation: %v", id, ref, err)
+				}
+				if _, err := item.CommandLine(args); (err == nil) != good {
+					t.Fatalf("%s %q route: %v", id, ref, err)
+				}
+				if !good {
+					if _, err := item.Invoke(t.Context(), args); !errors.Is(err, op.ErrArguments) {
+						t.Fatalf("%s dispatched %q: %v", id, ref, err)
+					}
+				}
+			}
 		}
 	}
 }

@@ -4,9 +4,9 @@ go 1.27.0
 
 require (
 	github.com/gatework/bam v0.6.0
-	github.com/gatework/expect v0.11.0
-	github.com/gatework/net-connector v0.28.0
-	github.com/gatework/netops v1.3.0
+	github.com/gatework/expect v0.12.0
+	github.com/gatework/net-connector v0.30.0
+	github.com/gatework/netops/v2 v2.2.0
 	github.com/gliderlabs/ssh v0.3.8
 	github.com/miekg/dns v1.1.73
 	github.com/muesli/cancelreader v0.2.2
@@ -40,6 +40,7 @@ require (
 	github.com/ncruces/go-strftime v1.1.0 // indirect
 	github.com/pkg/sftp v1.13.13 // indirect
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
+	github.com/robfig/cron/v3 v3.0.1 // indirect
 	github.com/skeema/knownhosts v1.3.3 // indirect
 	golang.org/x/net v0.64.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect

@@ -50,6 +50,9 @@ func invoke(t *testing.T, path string, args ...string) (int, string, string) {
 	}
 	var document struct {
 		Schema      string
+		Operation   string
+		Version     int    `json:"result_version"`
+		Request     string `json:"request_id"`
 		Generated   time.Time
 		Result      json.RawMessage
 		Status      string
@@ -57,7 +60,7 @@ func invoke(t *testing.T, path string, args ...string) (int, string, string) {
 		Issues      []json.RawMessage
 		NextActions []json.RawMessage `json:"next_actions"`
 	}
-	if err := json.Unmarshal([]byte(output), &document); err != nil || !strings.HasPrefix(document.Schema, "bam.") || !strings.HasSuffix(document.Schema, ".v1") || document.Generated.IsZero() || document.Result == nil {
+	if err := json.Unmarshal([]byte(output), &document); err != nil || document.Schema != "gatework.operation.v2" || !strings.HasPrefix(document.Operation, "bam.") || document.Version != 1 || document.Request == "" || document.Generated.IsZero() || document.Result == nil {
 		t.Fatalf("invalid BAM result document %s: %v", output, err)
 	}
 	if document.Status == "" || document.Status == "unreported" || document.Evidence == nil || document.Issues == nil || document.NextActions == nil {
@@ -733,14 +736,16 @@ func TestLookupReportsInheritedForwardingOption(t *testing.T) {
 
 	for _, flags := range [][]string{{"--json", "--quiet=false"}, {"--format", "json", "--quiet"}} {
 		var doc struct {
-			Schema string
-			Result []struct {
+			Operation string
+			Version   int `json:"result_version"`
+			Schema    string
+			Result    []struct {
 				ClientMatches []struct{ Entries []string } `json:"client_matches"`
 			}
 		}
 		code, out, errs := invokeHuman(t, path, append([]string{"dns", "lookup", "app.example.test"}, flags...)...)
 		err := json.Unmarshal([]byte(out), &doc)
-		if err != nil || code != 0 || errs != "" || doc.Schema != "bam.dns.lookup.v1" || len(doc.Result) != 1 ||
+		if err != nil || code != 0 || errs != "" || doc.Schema != "gatework.operation.v2" || doc.Operation != "bam.dns.lookup" || doc.Version != 1 || len(doc.Result) != 1 ||
 			len(doc.Result[0].ClientMatches) != 1 || strings.Join(doc.Result[0].ClientMatches[0].Entries, ",") != "!192.0.2.1,192.0.2.0/24,OfficeClients" {
 			t.Fatalf("%v: exit %d, JSON %s, stderr %s, decode %v", flags, code, out, errs, err)
 		}
@@ -905,7 +910,7 @@ func TestSavedNetworkListDoesNotContactBAM(t *testing.T) {
 		t.Fatalf("collect: %d %s", code, &diag)
 	}
 	after := requests.Load()
-	if code := run("lab-a", false); code != 0 || requests.Load() != after || !strings.Contains(out.String(), `"source": "stored"`) {
+	if code := run("lab-a", false); code != 0 || requests.Load() != after || evidenceSource(t, out.String()) != "stored" {
 		t.Fatalf("replay: %d %s%s", code, &diag, &out)
 	}
 	if code := run("lab-b", false); code == 0 || requests.Load() != after || !strings.Contains(out.String(), "not_collected") {
