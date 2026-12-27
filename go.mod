@@ -1,12 +1,12 @@
 module github.com/gatework/bam-cli
 
-go 1.26.0
+go 1.27.0
 
 require (
 	github.com/gatework/bam v0.6.0
-	github.com/gatework/expect v0.10.2
-	github.com/gatework/net-connector v0.27.0
-	github.com/gatework/netops v1.2.1
+	github.com/gatework/expect v0.11.0
+	github.com/gatework/net-connector v0.28.0
+	github.com/gatework/netops v1.3.0
 	github.com/gliderlabs/ssh v0.3.8
 	github.com/miekg/dns v1.1.73
 	github.com/muesli/cancelreader v0.2.2
