@@ -2,6 +2,7 @@ package cli
 
 import (
 	"os"
+	"path/filepath"
 
 	"github.com/spf13/cobra"
 
@@ -31,7 +32,7 @@ func (o *options) queryDatabase(cmd *cobra.Command) (string, string, error) {
 	if err != nil {
 		return "", "", usageError{err}
 	}
-	path, err := environment.Path(layout.DataRoot(), name)
+	path, err := environment.Path(layout.DatabaseTarget(name), name)
 	if err != nil {
 		return "", "", usageError{err}
 	}
@@ -54,4 +55,27 @@ func load(cmd *cobra.Command, o *options) (config.Settings, string, error) {
 	}
 	env.settings, env.configPath = &settings, path
 	return settings, path, nil
+}
+
+// changeDirectory keeps the host workflow's journal independent from the
+// reviewed object's journal. Neither is initialized by a directory lookup.
+func changeDirectory(layout bootstrap.Env, name string, hosts bool) (string, error) {
+	dir := layout.ToolDir(name)
+	if layout.Managed() {
+		dir = layout.Paths(name).Changes()
+	} else if !hosts && dir != "" {
+		dir = filepath.Join(dir, "changes")
+	}
+	if dir == "" {
+		return "", bootstrap.ErrConfig
+	}
+	if hosts {
+		dir = filepath.Join(dir, "hosts")
+	}
+	if layout.Managed() {
+		if err := layout.CheckPath(dir); err != nil {
+			return "", err
+		}
+	}
+	return dir, nil
 }

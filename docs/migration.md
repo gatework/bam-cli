@@ -77,7 +77,7 @@ jq -e '.result.state == "complete"' receipt.json
 ## 配置和发布顺序
 
 1. 将服务地址改为 HTTPS，配置受信 CA。移除 YAML 中的 `bam.password` 和 `ssh.password`，按[配置示例](../bam.example.yml)选择一种 BAM 凭据和适当的 SSH 认证。使用受控代理时，预览严格检查主机密钥。
-2. 核对环境对应的配置文件。非默认环境使用 `~/.gatework/environments/<名称>/bam.yml`。另行指定文件时声明同名的 `environment`。日常 DNS 优先用 `dns.view_groups.default`，否则用 `dns.default_view`。旧的 `production` 组需显式指定。新网段的 DNS 服务器来自 `dhcp.default_dns` 或 `--dns`。
+2. 核对环境对应的配置文件。非默认环境使用 `~/.gatework/environments/<名称>/config/bam.yml`。从 YAML 移除 `environment`。日常 DNS 优先用 `dns.view_groups.default`，否则用 `dns.default_view`。旧的 `production` 组需显式指定。新网段的 DNS 服务器来自 `dhcp.default_dns` 或 `--dns`。
 3. 先执行 `bam config check`。在获准环境中执行 `bam config check --live`、只读查询和预览，再分批切换写入脚本。
 4. bam-cli v0.5.0 使用 [BAM SDK v0.6.0](https://github.com/gatework/bam/releases/tag/v0.6.0)、net-connector v0.22.0 和 netops v0.25.0。审批流程直接使用 SDK 的强 ETag 和 If-Match 校验。在集成环境运行 `GOWORK=off make check`，按[验收清单](production-acceptance.md)核对发行二进制。
 5. CLI 发布后再单独迁移 `netops-cli` 和 `net-mcp`。按[操作目录迁移说明](operator-migration.md)复核权限、路由、快照和测试。升级前检查 `baseline`、`fabric`、`firemon` 的已发布版本能否与选中的 net-connector 一起编译。在两个下游分别使用发布依赖运行 `make check`，避免本地工作区掩盖版本不一致。

@@ -33,11 +33,11 @@ func TestCacheProcessBoundsPTYAndContinues(t *testing.T) {
 		return false
 	})
 	second := cacheListener(t, signer, nil)
-	config := cacheConfig(t, signer, first, second)
+	home, config := cacheConfig(t, signer, first, second)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, binary, "--config", config, "--json", "--quiet", "dns-flush", "--apply", "app.example.test")
-	cmd.Env = append(os.Environ(), "BAM_SSH_PASSWORD=fixture-auth")
+	cmd.Env = []string{"HOME=" + home, "BAM_SSH_PASSWORD=fixture-auth"}
 	output, err := cmd.Output()
 	if exit, ok := errors.AsType[*exec.ExitError](err); !ok || exit.ExitCode() != 1 {
 		t.Fatalf("cache exit %v, output %s", err, output)
@@ -113,9 +113,23 @@ func cacheListener(t *testing.T, signer ssh.Signer, pty fixture.PtyCallback) str
 	return listener.Addr().String()
 }
 
-func cacheConfig(t *testing.T, signer ssh.Signer, first, second string) string {
+func configLayout(t *testing.T) (string, string) {
 	t.Helper()
-	dir := t.TempDir()
+	home := t.TempDir()
+	root := filepath.Join(home, ".gatework")
+	dir := filepath.Join(root, "environments", "default", "config")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "gatework.yml"), []byte("layout_version: 3\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return home, dir
+}
+
+func cacheConfig(t *testing.T, signer ssh.Signer, first, second string) (string, string) {
+	t.Helper()
+	home, dir := configLayout(t)
 	hosts := knownhosts.Line([]string{knownhosts.Normalize(first), knownhosts.Normalize(second)}, signer.PublicKey()) + "\n"
 	if err := os.WriteFile(filepath.Join(dir, "known_hosts"), []byte(hosts), 0o600); err != nil {
 		t.Fatal(err)
@@ -125,7 +139,7 @@ func cacheConfig(t *testing.T, signer ssh.Signer, first, second string) string {
 	if err := os.WriteFile(path, []byte(profile), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return path
+	return home, path
 }
 
 func serveCache(session fixture.Session) {
@@ -158,12 +172,12 @@ func TestCacheBatchContinuesAfterFlushFailure(t *testing.T) {
 	signer := fixtureKey(t)
 	first := cacheListener(t, signer, nil)
 	second := cacheListener(t, signer, nil)
-	config := cacheConfig(t, signer, first, second)
+	home, config := cacheConfig(t, signer, first, second)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, binary, "--config", config, "--json", "--quiet",
 		"dns-flush", "--apply", "bad.example.test", "app.example.test", "--server", second)
-	cmd.Env = append(os.Environ(), "BAM_SSH_PASSWORD=fixture-auth")
+	cmd.Env = []string{"HOME=" + home, "BAM_SSH_PASSWORD=fixture-auth"}
 	output, err := cmd.Output()
 	if exit, ok := errors.AsType[*exec.ExitError](err); !ok || exit.ExitCode() != 1 {
 		t.Fatalf("cache batch exit %v, output %s", err, output)
@@ -187,7 +201,7 @@ func TestCacheRefreshesKeysOnlyForConfiguredProxy(t *testing.T) {
 	currentKey := fixtureKey(t)
 	proxy := cacheListener(t, currentKey, nil)
 	strict := cacheListener(t, currentKey, nil)
-	config := cacheConfig(t, oldKey, proxy, strict)
+	home, config := cacheConfig(t, oldKey, proxy, strict)
 	dir := filepath.Dir(config)
 	shared := filepath.Join(dir, "known_hosts")
 	original, err := os.ReadFile(shared)
@@ -213,7 +227,7 @@ func TestCacheRefreshesKeysOnlyForConfiguredProxy(t *testing.T) {
 	}
 
 	cmd := exec.CommandContext(t.Context(), binary, "--config", config, "--json", "--quiet", "dns-flush", "app.example.test")
-	cmd.Env = append(os.Environ(), "BAM_SSH_PASSWORD=fixture-auth")
+	cmd.Env = []string{"HOME=" + home, "BAM_SSH_PASSWORD=fixture-auth"}
 	output, err := cmd.Output()
 	if exit, ok := errors.AsType[*exec.ExitError](err); !ok || exit.ExitCode() != 1 {
 		t.Fatalf("mixed result: %v, %s", err, output)

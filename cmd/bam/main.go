@@ -23,7 +23,7 @@ func run() int {
 		defer stop()
 		return cache.RunWorker(ctx, os.Stdin, os.Stdout)
 	}
-	return ncli.RunProcess(func(ctx context.Context) int {
+	return ncli.RunAppProcess("bam", cli.OperatorCommands, nil, func(ctx context.Context) int {
 		return cli.Run(ctx, os.Args[1:], os.Stdout, os.Stderr)
 	})
 }

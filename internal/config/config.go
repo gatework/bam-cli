@@ -88,7 +88,9 @@ func LoadEnvironment(ctx context.Context, path, name string) (Settings, string, 
 		return Settings{}, "", errors.New("环境名无效")
 	}
 	expected := layout.ConfigPath()
-	if name != "default" {
+	if layout.Managed() {
+		expected = layout.Paths(name).ConfigFile()
+	} else if name != "default" {
 		expected = filepath.Join(layout.ConfigDir(), "environments", name, "bam.yml")
 	}
 	if path == "" {
@@ -98,14 +100,37 @@ func LoadEnvironment(ctx context.Context, path, name string) (Settings, string, 
 		path = expected
 	}
 	path = bootstrap.ResolvePath(path, ".", home)
-	var settings Settings
+	if layout.Managed() && (path == "" || layout.CheckConfigPath(path) != nil) {
+		return Settings{}, "", errors.New("BAM 配置文件必须位于当前环境的 config 目录内")
+	}
 	body, _, err := bootstrap.ReadFile(ctx, path, false)
 	if err != nil {
-		return settings, path, fmt.Errorf("读取配置文件 %q 失败：%w", path, err)
+		return Settings{}, path, fmt.Errorf("读取配置文件 %q 失败：%w", path, err)
 	}
-	settings, err = decode(body)
+	return parseDocument(layout, bootstrap.SettingsFile{Path: path, Body: body}, name, expected)
+}
+
+// ValidateLayoutSettings applies the CLI's scope and path checks without
+// opening any credentials, contacting BAM or creating a trust file.
+func ValidateLayoutSettings(env bootstrap.Env, doc bootstrap.SettingsFile) error {
+	if !env.Managed() || doc.Path == "" || env.CheckConfigPath(doc.Path) != nil {
+		return bootstrap.ErrConfig
+	}
+	_, _, err := parseDocument(env, doc, env.EnvironmentName(nil), env.ConfigPath())
+	return err
+}
+
+func parseDocument(layout bootstrap.Env, doc bootstrap.SettingsFile, name, expected string) (Settings, string, error) {
+	path, home := doc.Path, layout.Home
+	settings, err := decode(doc.Body)
 	if err != nil {
 		return settings, path, err
+	}
+	if layout.Managed() {
+		if bootstrap.CheckModuleSettings(doc.Body) != nil {
+			return Settings{}, path, errors.New("请移除 bam.yml 的 environment 字段，改用 --environment")
+		}
+		settings.Environment = name
 	}
 	if settings.Environment == "" {
 		settings.Environment = "default"
@@ -120,21 +145,54 @@ func LoadEnvironment(ctx context.Context, path, name string) (Settings, string, 
 	settings.BAM.CAFile = bootstrap.ResolvePath(settings.BAM.CAFile, base, home)
 	settings.SSH.IdentityFile = bootstrap.ResolvePath(settings.SSH.IdentityFile, base, home)
 	settings.SSH.KnownHosts = bootstrap.ResolvePath(settings.SSH.KnownHosts, base, home)
+	if layout.Managed() {
+		base = filepath.Dir(expected)
+		if err := checkManagedPaths(layout, name, &settings); err != nil {
+			return Settings{}, path, err
+		}
+	}
 	if len(settings.SSH.ProxyHosts) > 0 {
-		settings.SSH.ProxyKnownHosts = filepath.Join(base, "bam-proxy.known_hosts")
-		strictPath := settings.SSH.KnownHosts
-		if strictPath == "" {
-			strictPath = filepath.Join(home, ".ssh", "known_hosts")
-		}
-		same, err := sameFilePath(strictPath, settings.SSH.ProxyKnownHosts)
-		if err != nil {
-			return Settings{}, path, fmt.Errorf("核对 SSH 指纹文件：%w", err)
-		}
-		if same {
-			return Settings{}, path, errors.New("代理指纹文件必须与常规 known_hosts 分开")
+		if err := setupProxyHosts(layout, base, home, &settings); err != nil {
+			return Settings{}, path, err
 		}
 	}
 	return settings, path, nil
+}
+
+func setupProxyHosts(layout bootstrap.Env, base, home string, settings *Settings) error {
+	settings.SSH.ProxyKnownHosts = filepath.Join(base, "bam-proxy.known_hosts")
+	if _, err := layout.ManagedKnownHosts(settings.SSH.ProxyKnownHosts); err != nil {
+		return errors.New("代理指纹文件路径无效")
+	}
+	strictPath := settings.SSH.KnownHosts
+	if strictPath == "" {
+		strictPath = filepath.Join(home, ".ssh", "known_hosts")
+	}
+	same, err := sameFilePath(strictPath, settings.SSH.ProxyKnownHosts)
+	if err != nil {
+		return fmt.Errorf("核对 SSH 指纹文件：%w", err)
+	}
+	if same {
+		return errors.New("代理指纹文件必须与常规 known_hosts 分开")
+	}
+	return nil
+}
+
+// A proxy may update only its own environment's trust file. Even when a
+// custom document is selected the proxy path is bound to the config root.
+func checkManagedPaths(layout bootstrap.Env, name string, s *Settings) error {
+	knownHosts, err := layout.ManagedKnownHosts(s.SSH.KnownHosts)
+	if err != nil || layout.CheckConfigPath(s.BAM.CAFile) != nil {
+		return errors.New("CA 和主机指纹文件必须位于当前环境的 config 目录内")
+	}
+	s.SSH.KnownHosts = knownHosts
+	if identity := s.SSH.IdentityFile; identity != "" {
+		rel, err := filepath.Rel(layout.Paths(name).Secrets(), identity)
+		if err != nil || rel == "." || !filepath.IsLocal(rel) || layout.CheckPath(identity) != nil {
+			return errors.New("SSH 密钥文件必须位于当前环境的 secrets 目录内")
+		}
+	}
+	return nil
 }
 
 // sameFilePath compares existing files by identity. Before creation, compare

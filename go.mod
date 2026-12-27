@@ -6,7 +6,7 @@ require (
 	github.com/gatework/bam v0.6.0
 	github.com/gatework/expect v0.12.0
 	github.com/gatework/net-connector v0.30.0
-	github.com/gatework/netops/v2 v2.2.0
+	github.com/gatework/netops/v2 v2.4.0
 	github.com/gliderlabs/ssh v0.3.8
 	github.com/miekg/dns v1.1.73
 	github.com/muesli/cancelreader v0.2.2
@@ -46,6 +46,7 @@ require (
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
+	gopkg.in/natefinch/lumberjack.v2 v2.2.1 // indirect
 	modernc.org/libc v1.80.1 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.12.1 // indirect

@@ -2,14 +2,13 @@ package workflow
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
 	"time"
 
 	"github.com/gatework/bam/deployment"
-	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/bootstrap"
 	"github.com/gatework/netops/v2/store"
 	"github.com/gatework/netops/v2/store/journal"
 )
@@ -24,15 +23,7 @@ func RunHost(ctx context.Context, root string, req HostRequest, resume string, o
 	if opts.ConfirmedIP.IsValid() && resume == "" {
 		return HostRun{}, errors.New("bam: --confirmed-ip requires an execution ID")
 	}
-	if !opts.Apply && resume == "" {
-		err := e.inspect(ctx, req)
-		return e.run, err
-	}
-	open := store.Open
-	if resume != "" {
-		open = store.OpenExisting
-	}
-	st, err := open(root)
+	st, err := openHostStore(root, resume != "")
 	if err != nil {
 		return HostRun{}, err
 	}
@@ -50,24 +41,30 @@ func RunHost(ctx context.Context, root string, req HostRequest, resume string, o
 	}
 	defer func() { _ = lock.Close() }()
 	index := filepath.Join("owners", key+".json")
-	if err = e.load(ctx, st, index, req, resume); err != nil {
-		return e.run, err
-	}
-	if ip := opts.ConfirmedIP; ip.IsValid() {
-		if req.IP.IsValid() || e.run.Address.ID != 0 || !e.run.Allocation.uncertain() {
-			return e.run, errors.New("bam: --confirmed-ip only applies to an unknown automatic allocation")
-		}
-		if !ip.Is4() || !req.Network.Contains(ip) {
-			return e.run, errors.New("bam: confirmed IPv4 address outside the original network")
+	if opts.Apply || resume != "" {
+		if err = e.load(ctx, st, index, req, resume); err != nil {
+			return e.run, err
 		}
 	}
-	if err = e.inspect(ctx, req); err != nil || !opts.Apply || e.run.Verified {
+	if err := e.checkConfirmedAddress(req); err != nil {
 		return e.run, err
+	}
+	if err = e.inspect(ctx, req); err != nil || e.run.Verified {
+		return e.run, err
+	}
+	if resume == "" {
+		e.run.PlanDigest, err = saveHostPlan(ctx, st, e.run)
+		if err != nil {
+			return e.run, err
+		}
+	}
+	if !opts.Apply {
+		return e.run, nil
 	}
 	e.save = func(ctx context.Context, r HostRun) error {
 		persist, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		_, err := st.WriteJSON(persist, hostPath(r.ID), r)
+		_, err := st.WriteJSONLimit(persist, hostPath(r.ID), r, hostDocumentLimit)
 		return err
 	}
 	if resume == "" {
@@ -82,7 +79,7 @@ func RunHost(ctx context.Context, root string, req HostRequest, resume string, o
 // Publish the owner index only after the initial receipt is readable. Both
 // writes must complete under the same lock before any BAM mutation is sent.
 func (e *hostExecution) start(ctx context.Context, st *store.Store, index string) error {
-	attempt, err := journal.StartAttempt(ctx, st.Root(), hostDigest(e.run.Request))
+	attempt, err := journal.StartAttempt(ctx, st.Root(), e.run.PlanDigest)
 	if err != nil {
 		return err
 	}
@@ -96,6 +93,9 @@ func (e *hostExecution) start(ctx context.Context, st *store.Store, index string
 }
 
 func (e *hostExecution) load(ctx context.Context, st *store.Store, index string, req HostRequest, resume string) error {
+	if err := bootstrap.CheckManagedPath(st.Root(), filepath.Join(st.Root(), index)); err != nil {
+		return err
+	}
 	var id string
 	err := st.ReadJSON(ctx, index, 1024, &id)
 	if errors.Is(err, store.ErrNotFound) && resume == "" {
@@ -118,7 +118,7 @@ func (e *hostExecution) load(ctx context.Context, st *store.Store, index string,
 		}
 		return nil
 	}
-	if id != resume || hostDigest(req) != hostDigest(prior.Request) {
+	if id != resume || !sameRequest(req, prior.Request) {
 		return errors.New("bam: execution was superseded")
 	}
 	e.run = prior
@@ -131,12 +131,18 @@ func readHostRun(ctx context.Context, st *store.Store, id, scope string) (HostRu
 		return HostRun{}, err
 	}
 	defer a.Close()
-	var r HostRun
-	if err = st.ReadJSON(ctx, hostPath(id), 4<<20, &r); err != nil {
+	if err := bootstrap.CheckManagedPath(st.Root(), filepath.Join(st.Root(), hostPath(id))); err != nil {
 		return HostRun{}, err
 	}
-	if r.ID != id || r.Request.Scope != scope || a.Plan != hostDigest(r.Request) || len(r.Request.Views) == 0 || len(r.Request.Views) != len(r.Records) {
+	var r HostRun
+	if err = st.ReadJSON(ctx, hostPath(id), hostDocumentLimit, &r); err != nil {
+		return HostRun{}, err
+	}
+	if r.ID != id || r.Request.Scope != scope || a.Plan != r.PlanDigest || len(r.Request.Views) == 0 || len(r.Request.Views) != len(r.Records) {
 		return HostRun{}, errors.New("bam: execution does not match the selected environment or configuration")
+	}
+	if err := checkHostPlan(ctx, st, r); err != nil {
+		return HostRun{}, err
 	}
 	if !r.validAllocation() {
 		return HostRun{}, errors.New("bam: incomplete allocation receipt, verify the recorded address before resuming")
@@ -183,7 +189,33 @@ func (v *HostView) validReceipt(view, address int64, verified bool) bool {
 
 func hostPath(id string) string { return filepath.Join("attempts", id, "host.json") }
 
-func hostDigest(req HostRequest) string {
-	body, _ := json.Marshal(req)
-	return string(evidence.DigestOf(body))
+func openHostStore(root string, existing bool) (*store.Store, error) {
+	open := store.Open
+	if existing {
+		open = store.OpenExisting
+	}
+	st, err := open(root)
+	if err != nil {
+		return nil, err
+	}
+	// This independent ledger is nested below the module's standard roots.
+	// Guard its own directories before opening the journal or owner lock.
+	for _, name := range []string{".locks", "owners", "plans", "attempts", "journal.sqlite"} {
+		if err = bootstrap.CheckManagedPath(st.Root(), filepath.Join(st.Root(), name)); err != nil {
+			return nil, err
+		}
+	}
+	return st, nil
+}
+
+func (e *hostExecution) checkConfirmedAddress(req HostRequest) error {
+	if ip := e.options.ConfirmedIP; ip.IsValid() {
+		if req.IP.IsValid() || e.run.Address.ID != 0 || !e.run.Allocation.uncertain() {
+			return errors.New("bam: --confirmed-ip only applies to an unknown automatic allocation")
+		}
+		if !ip.Is4() || !req.Network.Contains(ip) {
+			return errors.New("bam: confirmed IPv4 address outside the original network")
+		}
+	}
+	return nil
 }

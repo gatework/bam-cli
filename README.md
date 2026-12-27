@@ -2,9 +2,9 @@
 
 `bam` 是管理 BlueCat Address Manager（BAM）和 DNS/DHCP Server（BDDS）的 Go 命令行工具，以 BAM 9.6 REST v2 为基线。
 
-## 升级到 v0.8.0
+## 升级到 v0.9.0
 
-本版继续使用 BAM SDK v0.6.0，设备缓存、批次和执行记录改用 [NetOps v2 隔离目录](https://github.com/gatework/netops/blob/v2.2.0/docs/v2.md)。切换前保留原程序和原数据，按原回执核实未决变更。新目录没有旧回执时，先回读 BAM 核对状态，避免重复写入。
+本版继续使用 BAM SDK v0.6.0，设备查询、批次和执行记录改用 Gatework 目录布局 v3。切换前保留原程序和原数据，按原回执核实未决变更。新目录没有旧回执时，先回读 BAM 核对状态，避免重复写入。
 
 ## 常用操作
 
@@ -47,12 +47,17 @@ bam help dns                                     # 查看参数和示例
 ```sh
 make build
 bin/bam --help
-bin/bam --config bam.example.yml config check
+bin/bam config check
 ```
 
-将示例复制到 `~/.gatework/bam.yml`，按实际环境填写服务地址、视图、设备和资源 ID。配置路径优先级依次为 `--config`、`BAM_CONFIG` 和所选环境的约定路径。`GATEWORK_CONFIG_HOME` 可替换 `~/.gatework`。CA 证书、SSH 密钥和 `known_hosts` 的相对路径从配置文件所在目录解析。
+根目录默认为 `~/.gatework`，可用绝对路径 `GATEWORK_HOME` 整体调整。若默认目录已含旧配置，先指定新的空根目录，用 `netops settings migrate --from-config "$HOME/.gatework" --dry-run --json` 预览配置转换。旧执行记录仅用原工具只读复核。新缓存重新采集。
 
-- 默认环境读取 `~/.gatework/bam.yml`。`--environment lab` 读取 `~/.gatework/environments/lab/bam.yml`，缺失时停止。通过 `--config` 或 `BAM_CONFIG` 指定 lab 环境文件时，在 YAML 顶层写明 `environment: lab`。
+在新根目录运行配套的 `netops settings init` 创建 `gatework.yml`，用 `netops settings paths --module bam --json` 核对路径。指定环境时请先准备 `environments/<环境名>/config/environment.yml` 和设备清单。目录建议 `0700`，私有文件 `0600`。
+
+- 将示例复制到 `environments/<环境名>/config/bam.yml`，填写服务地址、视图、设备和资源 ID。通过 `--environment`、`GATEWORK_ENVIRONMENT` 或全局默认值选择环境。移除原有 YAML 中的 `environment` 字段。`--config`、`BAM_CONFIG` 只能选择当前环境 `config/` 内的文件。
+- CA 和 SSH 指纹文件保存在 `config/`，SSH 私钥保存在 `secrets/`，相对路径从配置文件所在目录解析。默认排除凭据的迁移清单需在目标端另行配置密钥。
+- 查询快照与登记存入当前环境的 `data/environment.sqlite`。诊断默认使用 stderr，显式开启根配置的 `logging.file.enabled` 后额外写入 `logs/bam/diagnostic-*.jsonl` 并轮转。
+- 受审变更保存在 `data/changes/bam/`，主机操作独立保存在 `data/changes/bam/hosts/`。两个账本各有 `plans/`、`journal.sqlite` 和 `attempts/`。搬迁前停写并核对未决操作，连同 `hosts/owners/` 和完整数据库文件组一起备份。缓存清理不影响这两套记录。
 - `bam.url` 仅接受 HTTPS，可带 `/api/v2`。内部 CA 用 `bam.ca_file` 指定。BAM 凭据通过环境变量提供，`BAM_PASSWORD`、`BAM_API_TOKEN` 和 `BAM_BEARER_TOKEN` 三选一。密码和 API 令牌还需配置 `bam.username`。YAML 中的 `bam.password` 和 `ssh.password` 会触发配置错误。
 - BDDS 通过 `ssh.identity_file` 使用 SSH 密钥，密钥口令由 `BAM_SSH_PASSPHRASE` 提供。密码认证使用 `BAM_SSH_PASSWORD`。交互终端缺少 SSH 凭据时可以按提示输入隐藏密码。脚本应提前提供凭据。
 - 普通 SSH 目标须先核验密钥并加入 `known_hosts`。只有获准自动更新指纹的受控代理才列入 `ssh.proxy_hosts`。代理专用文件为配置目录下的 `bam-proxy.known_hosts`，须与常规指纹文件分开。预览会连接 SSH 并严格校验已登记指纹，未知或已变化的密钥会阻止预检，预览不会新增或修改指纹。`--apply` 允许登记或替换受控代理的密钥，请先核实代理路径。
@@ -118,6 +123,8 @@ bam host resume "$EXECUTION_ID" --apply
 3. `--deploy` 会预检权威角色，涉及 PTR 时还检查网段及父地址块。`--apply --deploy` 在核验成功后按服务器去重并提交完整 DNS 部署。
 
 配置已经一致时，重复执行相同的主机命令不会重新提交部署。已有保存回执需要补部署时，先用 `bam host resume "$EXECUTION_ID"` 核对，再用 `bam host resume "$EXECUTION_ID" --apply --deploy`。
+
+主机预检得到待执行操作后，客户端将计划保存在本机 `data/changes/bam/hosts/plans/<摘要>.json`，并在 JSON 中返回 `plan_digest`。预览不创建执行回执，不写 BAM。`--apply` 会重新预检并绑定本次实际执行的计划，预览摘要本身不授予写入权限。计划包含原网络标识、各视图与原有关联、地址和本次预检的部署目标。恢复时会核对计划、日志和回执，三者缺失或不一致时停止。请从同一备份恢复完整账本，保留旧版记录供旧工具只读核对。
 
 中断、待审批或部分成功时，请保留 `result.execution_id` 和当前环境工具目录中的 `hosts/attempts/<执行 ID>/host.json`。在原环境、BAM 服务和配置下运行 `bam host resume` 复查，确认后再加 `--apply`。已确认的关联和已取得任务 ID 的部署会保留。恢复时仍需显式选择部署和等待。并发保护只覆盖共享回执目录的进程。
 

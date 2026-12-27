@@ -20,16 +20,28 @@ import (
 
 func TestDNSProcessStdin(t *testing.T) {
 	binary := buildFixtureBinary(t)
-	home, token := t.TempDir(), rand.Text()
+	t.Run("nested help before initialization", func(t *testing.T) {
+		empty := t.TempDir()
+		cmd := exec.CommandContext(t.Context(), binary, "dns", "zone", "list", "--help")
+		cmd.Env = []string{"HOME=" + empty}
+		if out, err := cmd.CombinedOutput(); err != nil || !bytes.Contains(out, []byte("--view")) {
+			t.Fatalf("help: %v, %s", err, out)
+		}
+		if entries, err := os.ReadDir(empty); err != nil || len(entries) > 0 {
+			t.Fatalf("help changed home: %v, %v", entries, err)
+		}
+	})
+	home, configDir := configLayout(t)
+	token := rand.Text()
 	var requests, writes atomic.Int32
-	serveDNSFixture(t, home, token, &requests, &writes)
+	serveDNSFixture(t, configDir, token, &requests, &writes)
 	const record = "app.example.test 192.0.2.8\n"
 
 	run := func(t *testing.T, input string, want int, flags ...string) ([]byte, string) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 		defer cancel()
-		args := append([]string{"--config", "bam.yml", "--no-input", "dns", "-f", "-"}, flags...)
+		args := append([]string{"--no-input", "dns", "-f", "-"}, flags...)
 		cmd := exec.CommandContext(ctx, binary, args...)
 		cmd.Dir = home
 		cmd.Env = []string{"HOME=" + home, "BAM_BEARER_TOKEN=" + token}

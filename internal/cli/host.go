@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -43,7 +42,7 @@ func hostCommands(o *options) *cobra.Command {
 			})(cmd, args)
 		})
 	root.Long = "给出 IPv4 时自动查找唯一所属网段。给出网段时优先复用已有静态地址，否则分配一次。\n" +
-		"先预检全部视图，写入后回读核验。中断后请用 bam host resume 查看回执。"
+		"先预检全部视图并在本机保存计划，写入后回读核验。中断后请用 bam host resume 查看回执。"
 	o.dnsFlags(root, false, true)
 	root.Flags().BoolVar(&ptr, "ptr", false, "仅为新建 Host 启用 PTR")
 	root.Example = helpExamples(
@@ -114,14 +113,11 @@ func (o *options) runHost(cmd *cobra.Command, api *session, req workflow.HostReq
 	if err != nil {
 		return err
 	}
-	home, err := os.UserHomeDir()
+	home, _ := os.UserHomeDir()
+	layout := bootstrap.Env{App: "bam", Home: home, Environ: bootstrap.Environ(os.Environ())}
+	dir, err := changeDirectory(layout, env, true)
 	if err != nil {
 		return err
-	}
-	layout := bootstrap.Env{App: "bam", Home: home, Environ: bootstrap.Environ(os.Environ())}
-	dir := layout.ToolDir(env)
-	if dir == "" {
-		return errors.New("无法确定 BAM 执行回执目录")
 	}
 	origin, err := url.Parse(api.settings.BAM.URL)
 	if err != nil {
@@ -131,7 +127,7 @@ func (o *options) runHost(cmd *cobra.Command, api *session, req workflow.HostReq
 	if err != nil {
 		return err
 	}
-	run, runErr := workflow.RunHost(cmd.Context(), filepath.Join(dir, "hosts"), req, resume, flags, &hostService{api: api}, deployment.New(api.client))
+	run, runErr := workflow.RunHost(cmd.Context(), dir, req, resume, flags, &hostService{api: api}, deployment.New(api.client))
 	if runErr != nil && run.ID == "" {
 		return runErr
 	}
@@ -146,6 +142,9 @@ func (o *options) runHost(cmd *cobra.Command, api *session, req workflow.HostReq
 	if report.Preview {
 		fmt.Fprintf(out, "环境  %s · %s · 配置 %d\n", env, consoleText(api.settings.BAM.URL), api.settings.BAM.ConfigurationID)
 		fmt.Fprintln(out, "预览，未写入 BAM")
+	}
+	if run.PlanDigest != "" {
+		fmt.Fprintln(out, "计划摘要", run.PlanDigest)
 	}
 	if run.ID != "" {
 		fmt.Fprintln(out, "执行 ID", run.ID)

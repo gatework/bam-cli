@@ -53,6 +53,7 @@ type HostView struct {
 
 // HostRun is the resumable receipt. The address and each write are saved separately.
 type HostRun struct {
+	PlanDigest  string       `json:"plan_digest,omitempty"`
 	ID          string       `json:"execution_id,omitempty"`
 	Request     HostRequest  `json:"request"`
 	NetworkID   int64        `json:"network_id"`
