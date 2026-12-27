@@ -15,7 +15,7 @@ import (
 	"github.com/gatework/bam-cli/internal/cache"
 	"github.com/gatework/bam-cli/internal/config"
 	"github.com/gatework/bam/deployment"
-	"github.com/gatework/netops/secret"
+	"github.com/gatework/netops/v2/secret"
 )
 
 type domainTask struct {

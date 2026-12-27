@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/gatework/bam-cli/registration"
-	"github.com/gatework/netops/store/environment"
+	"github.com/gatework/netops/v2/store/environment"
 )
 
 func TestCurrentRegistrationSurvivesPublicExport(t *testing.T) {

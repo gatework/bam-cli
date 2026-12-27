@@ -11,7 +11,7 @@
 - 聚合目录使用 `Operations()`。HTTP 使用 `OperationsForEnvironment(environment, root)`，端点选择环境，不接收调用方的 `environment`。非默认环境优先配置在 `~/.gatework/environments/<环境名>/bam.yml`。使用单独的显式配置时，在其中声明同名的 `environment`。
 - 缺少快照时，按 `next_actions` 中的操作和参数请求已授权的刷新。保留视图、区域和原始域名等查询条件。HTTP 的参数不包含环境。在数据库中，缺少证据与空的地址列表含义不同。
 - `bam.ip` 和 `bam.ipam.address.get` 共用地址登记，统一用 `bam.ip.refresh` 采集。离线查询只需要环境数据库，按服务器和配置分别取该地址最后一次完整登记。其他离线查询要先读取本地配置，按服务器、配置、视图和查询参数精确匹配公开快照。
-- 原生 `bam dns NAME` 和 `bam dns lookup NAME` 返回相同的 `bam.dns.lookup.v1` 结构。每项包含域名、视图和记录。需要旧式单域记录列表时使用 `bam dns record list NAME`。旧操作 ID 的快照不会自动改名，需要用新操作重新采集。
+- 原生 `bam dns NAME` 和 `bam dns lookup NAME` 共用 `gatework.operation.v2` 文档中的 `bam.dns.lookup` 操作（结果版本 1）。每项包含域名、视图和记录。需要旧式单域记录列表时使用 `bam dns record list NAME`。旧操作 ID 的快照不会自动改名，需要用新操作重新采集。
 
 显式选择 `--view-group` 时，快照键包含组名和实际视图 ID。升级后请按原环境和组重新采集。复制或导出的环境库须与所选环境一致。旧快照在读取时也会按公开字段重新过滤。
 

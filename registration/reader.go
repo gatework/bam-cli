@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/gatework/netops/store/environment"
+	"github.com/gatework/netops/v2/store/environment"
 )
 
 // Reader selects an evidence file. For a named environment, the identity

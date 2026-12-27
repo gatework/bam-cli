@@ -15,8 +15,8 @@ import (
 	"github.com/gatework/bam-cli/internal/report"
 	"github.com/gatework/bam-cli/internal/workflow"
 	"github.com/gatework/bam/dns"
-	ncli "github.com/gatework/netops/cli"
-	nterm "github.com/gatework/netops/term"
+	ncli "github.com/gatework/netops/v2/cli"
+	nterm "github.com/gatework/netops/v2/term"
 )
 
 var errPlanChanged = errors.New("任务与预览不符，请重新核对清单")

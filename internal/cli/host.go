@@ -12,8 +12,8 @@ import (
 
 	"github.com/gatework/bam-cli/internal/workflow"
 	"github.com/gatework/bam/deployment"
-	"github.com/gatework/netops/bootstrap"
-	ncli "github.com/gatework/netops/cli"
+	"github.com/gatework/netops/v2/bootstrap"
+	ncli "github.com/gatework/netops/v2/cli"
 )
 
 func hostCommands(o *options) *cobra.Command {

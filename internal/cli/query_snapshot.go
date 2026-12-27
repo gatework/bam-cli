@@ -18,9 +18,9 @@ import (
 	"github.com/gatework/bam-cli/internal/config"
 	"github.com/gatework/bam-cli/internal/report"
 	"github.com/gatework/bam-cli/registration"
-	ncli "github.com/gatework/netops/cli"
-	"github.com/gatework/netops/operator"
-	"github.com/gatework/netops/term"
+	ncli "github.com/gatework/netops/v2/cli"
+	"github.com/gatework/netops/v2/operator"
+	"github.com/gatework/netops/v2/term"
 )
 
 // Install --offline only where the CLI can satisfy a read without a session.

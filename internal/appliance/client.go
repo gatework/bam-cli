@@ -12,8 +12,8 @@ import (
 
 	"github.com/gatework/bam"
 	"github.com/gatework/bam-cli/internal/config"
-	"github.com/gatework/netops/bootstrap"
-	"github.com/gatework/netops/secret"
+	"github.com/gatework/netops/v2/bootstrap"
+	"github.com/gatework/netops/v2/secret"
 )
 
 // Connection owns one authenticated client and its private HTTP connection pool.

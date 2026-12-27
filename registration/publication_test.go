@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/gatework/bam-cli/registration"
-	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/v2/evidence"
 )
 
 func TestPublicationsIdentifyCommittedRows(t *testing.T) {

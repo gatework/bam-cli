@@ -13,7 +13,7 @@ import (
 
 	"github.com/gatework/bam-cli/internal/cache"
 	"github.com/gatework/bam-cli/internal/config"
-	"github.com/gatework/netops/secret"
+	"github.com/gatework/netops/v2/secret"
 )
 
 func flushCommand(o *options) *cobra.Command {

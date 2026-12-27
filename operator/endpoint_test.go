@@ -13,9 +13,9 @@ import (
 
 	"github.com/gatework/bam-cli/operator"
 	"github.com/gatework/bam-cli/registration"
-	"github.com/gatework/netops/bootstrap"
-	op "github.com/gatework/netops/operator"
-	"github.com/gatework/netops/store/environment"
+	"github.com/gatework/netops/v2/bootstrap"
+	op "github.com/gatework/netops/v2/operator"
+	"github.com/gatework/netops/v2/store/environment"
 )
 
 func TestEnvironmentCatalog(t *testing.T) {

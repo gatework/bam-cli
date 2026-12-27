@@ -73,7 +73,7 @@ func TestDNSProcessStdin(t *testing.T) {
 			before := requests.Load()
 			out, diag := run(t, record, 0, tc.flags...)
 			var rows []struct{ Name, State string }
-			decodeResult(t, out, "bam.dns.v1", &rows)
+			decodeResult(t, out, "bam.dns", &rows)
 			if len(rows) != 1 || rows[0].Name != "app.example.test" || rows[0].State != tc.state ||
 				requests.Load() == before || writes.Load() != tc.want {
 				t.Fatalf("writes %d, stdout %s, stderr %s", writes.Load(), out, diag)

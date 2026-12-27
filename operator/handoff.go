@@ -6,7 +6,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
-	op "github.com/gatework/netops/operator"
+	op "github.com/gatework/netops/v2/operator"
 )
 
 // Positional input names follow the BAM entity and native CLI grammar.

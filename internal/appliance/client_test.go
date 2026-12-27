@@ -13,7 +13,7 @@ import (
 	"github.com/gatework/bam"
 	"github.com/gatework/bam-cli/internal/appliance"
 	"github.com/gatework/bam-cli/internal/config"
-	"github.com/gatework/netops/bootstrap"
+	"github.com/gatework/netops/v2/bootstrap"
 )
 
 func openFixtureClient(t *testing.T, handler http.Handler) *bam.Client {

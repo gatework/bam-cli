@@ -13,9 +13,9 @@ import (
 
 	"github.com/gatework/bam-cli/operator"
 	"github.com/gatework/bam-cli/registration"
-	"github.com/gatework/netops/bootstrap"
-	op "github.com/gatework/netops/operator"
-	"github.com/gatework/netops/store/environment"
+	"github.com/gatework/netops/v2/bootstrap"
+	op "github.com/gatework/netops/v2/operator"
+	"github.com/gatework/netops/v2/store/environment"
 )
 
 func TestOfflineReadsRejectMisplacedEnvironment(t *testing.T) {
@@ -103,11 +103,11 @@ func TestQueryScopeRespectsExactViewGroupNames(t *testing.T) {
 	if err := os.WriteFile(path, []byte(cfg), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if code, out, diag := invokeNative(t, path, "dns", "app.example.test", "--json", "--view-group", "site"); code != 0 || !strings.Contains(out, `"view_id": 10`) {
+	if code, out, diag := invokeNative(t, path, "dns", "app.example.test", "--json", "--view-group", "site"); code != 0 || !hasView(t, out, 10) {
 		t.Fatalf("collect: %d %s %s", code, out, diag)
 	}
 	before := requests.Load()
-	if code, out, diag := invokeNative(t, path, "dns", "app.example.test", "--json", "--view-group", "site ", "--offline"); code == 0 || requests.Load() != before || strings.Contains(out, `"view_id": 10`) {
+	if code, out, diag := invokeNative(t, path, "dns", "app.example.test", "--json", "--view-group", "site ", "--offline"); code == 0 || requests.Load() != before || hasView(t, out, 10) {
 		t.Fatalf("cross-group replay: %d %s %s", code, out, diag)
 	}
 }
@@ -207,7 +207,7 @@ func TestDNSQueriesRejectContradictoryScopeBeforePublication(t *testing.T) {
 				t.Fatalf("collect: %d %s %s", code, ok, diag)
 			}
 			invalid.Store(true)
-			if code, out, diag := invokeNative(t, path, args...); code == 0 || strings.Contains(out, `"source": "collected"`) {
+			if code, out, diag := invokeNative(t, path, args...); code == 0 || evidenceSource(t, out) == "collected" {
 				t.Errorf("unexpected success: %d %s %s", code, out, diag)
 			}
 			before := requests.Load()

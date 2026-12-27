@@ -176,7 +176,7 @@ func TestDeployWaitNeedsAnObservation(t *testing.T) {
 				Status string
 				Result json.RawMessage
 			}
-			empty = json.Unmarshal([]byte(out), &d) == nil && d.Status == "incomplete" && string(d.Result) == "null"
+			empty = json.Unmarshal([]byte(out), &d) == nil && d.Status == "failed" && string(d.Result) == "null"
 		}
 		want := "部署任务 42"
 		if format == "json" {

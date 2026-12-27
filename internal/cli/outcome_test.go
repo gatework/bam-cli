@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	"github.com/gatework/bam-cli/internal/cli"
-	"github.com/gatework/netops/term"
+	"github.com/gatework/netops/v2/term"
 )
 
 func TestMachineFailureAndScopedRefresh(t *testing.T) {

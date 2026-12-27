@@ -11,8 +11,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/store/environment"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/store/environment"
 )
 
 // ErrNoEvidence means this environment has no completed lookup of the subject.

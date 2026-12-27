@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	bamop "github.com/gatework/bam-cli/operator"
-	"github.com/gatework/netops/operator"
+	"github.com/gatework/netops/v2/operator"
 )
 
 func TestHumanRoutesCarryInputsWithoutExecutingBAM(t *testing.T) {

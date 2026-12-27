@@ -14,7 +14,7 @@ import (
 
 	"github.com/gatework/bam"
 	"github.com/gatework/bam/ipam"
-	ncli "github.com/gatework/netops/cli"
+	ncli "github.com/gatework/netops/v2/cli"
 )
 
 func ipv4(raw string) (netip.Addr, error) {

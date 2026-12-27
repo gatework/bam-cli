@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"time"
@@ -16,15 +17,16 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/gatework/bam"
-	"github.com/gatework/netops/apply"
-	"github.com/gatework/netops/bootstrap"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/lease"
-	"github.com/gatework/netops/operator"
-	"github.com/gatework/netops/store"
-	"github.com/gatework/netops/store/journal"
-	fileseal "github.com/gatework/netops/store/lease"
+	"github.com/gatework/netops/v2/apply"
+	"github.com/gatework/netops/v2/bootstrap"
+	ncli "github.com/gatework/netops/v2/cli"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/lease"
+	"github.com/gatework/netops/v2/operator"
+	"github.com/gatework/netops/v2/store"
+	"github.com/gatework/netops/v2/store/journal"
+	fileseal "github.com/gatework/netops/v2/store/lease"
 )
 
 type stagedCommand struct {
@@ -36,7 +38,12 @@ type stagedCommand struct {
 
 func reviewedChangeCommand(o *options) *cobra.Command {
 	var a stagedCommand
-	cmd := &cobra.Command{Use: "change", Short: "按计划摘要保存并回读单项 BAM 对象变更，服务部署另行审批", Args: cobra.NoArgs}
+	cmd := &cobra.Command{Use: "change", Short: "按计划摘要保存并回读单项 BAM 对象变更，服务部署另行审批", Args: func(cmd *cobra.Command, args []string) error {
+		if err := cobra.NoArgs(cmd, args); err != nil {
+			return usageError{err}
+		}
+		return nil
+	}}
 	f := cmd.Flags()
 	f.BoolVar(&a.noDeploy, "no-deploy", true, "只保存到 BAM，服务部署需要单独授权")
 	f.BoolVar(&a.plan, "plan", false, "生成原生只保存计划")
@@ -52,10 +59,56 @@ func reviewedChangeCommand(o *options) *cobra.Command {
 	cmd.MarkFlagsOneRequired("plan", "show", "apply", "verify")
 	cmd.MarkFlagsMutuallyExclusive("plan", "show", "apply", "verify")
 	cmd.RunE = func(cmd *cobra.Command, _ []string) error {
+		if err := a.validateAction(cmd); err != nil {
+			return err
+		}
 		a.edit.View = o.scope.view
 		return a.run(cmd, o)
 	}
 	return cmd
+}
+
+var executionReference = regexp.MustCompile(`^[a-f0-9]{32}$`)
+
+func (a stagedCommand) validateAction(cmd *cobra.Command) error {
+	flags := cmd.Flags()
+	switch {
+	case flags.Changed("plan"):
+		ncli.SetResultSchema(cmd, "bam.change.plan.v1")
+		if !a.plan {
+			return ncli.WithIssue(invalid("--plan 需要启用规划"), "plan", "invalid_value")
+		}
+	case flags.Changed("apply"):
+		ncli.SetResultSchema(cmd, "bam.change.apply.v1")
+		if !evidence.Digest(a.apply).Valid() {
+			return ncli.WithIssue(invalid("--apply 需要完整计划摘要"), "apply", "invalid_value")
+		}
+		if err := ncli.ConfirmDigest(evidence.Digest(a.apply), a.confirm); err != nil {
+			return ncli.WithIssue(err, "confirm", "invalid_value")
+		}
+	case flags.Changed("show"):
+		ncli.SetResultSchema(cmd, "bam.change.show.v1")
+		if !evidence.Digest(a.show).Valid() {
+			return ncli.WithIssue(invalid("--show 需要完整计划摘要"), "reference", "invalid_value")
+		}
+	case flags.Changed("verify"):
+		ncli.SetResultSchema(cmd, "bam.change.verify.v1")
+		if !executionReference.MatchString(a.verify) {
+			return ncli.WithIssue(invalid("--verify 需要 32 位小写十六进制执行 ID"), "reference", "invalid_value")
+		}
+	}
+	if a.apply == "" && flags.Changed("confirm") {
+		return ncli.WithIssue(invalid("--confirm 需要 --apply"), "confirm", "unsupported")
+	}
+	if a.plan {
+		return nil
+	}
+	for _, name := range []string{"view", "object", "object-id", "scope", "value"} {
+		if flags.Changed(name) {
+			return ncli.WithIssue(invalid("复核应遵守原计划的对象范围"), name, "unsupported")
+		}
+	}
+	return nil
 }
 
 func (a stagedCommand) run(cmd *cobra.Command, o *options) error {

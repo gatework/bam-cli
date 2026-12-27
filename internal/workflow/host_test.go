@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"github.com/gatework/bam-cli/internal/workflow"
-	"github.com/gatework/netops/store"
+	"github.com/gatework/netops/v2/store"
 )
 
 type hostLab struct {

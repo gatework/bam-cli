@@ -14,7 +14,7 @@ import (
 
 	"github.com/gatework/bam"
 	"github.com/gatework/bam/deployment"
-	"github.com/gatework/netops/term"
+	"github.com/gatework/netops/v2/term"
 )
 
 // bddsDevice follows BAM's embedded server and interface relationships.

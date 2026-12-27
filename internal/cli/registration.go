@@ -12,8 +12,8 @@ import (
 
 	"github.com/gatework/bam-cli/registration"
 	"github.com/gatework/bam/ipam"
-	ncli "github.com/gatework/netops/cli"
-	"github.com/gatework/netops/term"
+	ncli "github.com/gatework/netops/v2/cli"
+	"github.com/gatework/netops/v2/term"
 )
 
 type addressTarget struct {

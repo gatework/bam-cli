@@ -7,7 +7,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	ncli "github.com/gatework/netops/cli"
+	ncli "github.com/gatework/netops/v2/cli"
 )
 
 func (o *options) validateMode(cmd *cobra.Command) error {

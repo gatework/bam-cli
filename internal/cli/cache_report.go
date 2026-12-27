@@ -7,7 +7,7 @@ import (
 	"strings"
 
 	"github.com/gatework/bam-cli/internal/cache"
-	"github.com/gatework/netops/term"
+	"github.com/gatework/netops/v2/term"
 )
 
 var cacheStates = map[string]string{

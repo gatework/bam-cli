@@ -13,8 +13,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/store/environment"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/store/environment"
 )
 
 // QueryScope names a BAM endpoint, effective configuration/view, operation and normalized query.
