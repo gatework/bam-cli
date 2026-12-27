@@ -277,3 +277,19 @@ func TestDailyOperationHelp(t *testing.T) {
 		}
 	}
 }
+
+func TestVersionWithMachineOutput(t *testing.T) {
+	t.Parallel()
+	for _, args := range [][]string{{"--version", "--json"}, {"--format=json", "-v"}} {
+		var out, diag bytes.Buffer
+		code := cli.Run(t.Context(), args, &out, &diag)
+		var doc struct {
+			Schema    string
+			Operation string
+			Result    struct{ Version string }
+		}
+		if err := json.Unmarshal(out.Bytes(), &doc); err != nil || code != 0 || doc.Operation != "bam.version" || doc.Schema != "gatework.operation.v2" || doc.Result.Version == "" {
+			t.Fatalf("%v: exit %d out %s err %s", args, code, out.String(), diag.String())
+		}
+	}
+}

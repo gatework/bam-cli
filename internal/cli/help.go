@@ -76,11 +76,6 @@ func configureChineseHelp(root *cobra.Command) {
 	root.SetUsageFunc(func(cmd *cobra.Command) error {
 		return usage.Execute(cmd.OutOrStderr(), cmd)
 	})
-	root.SetVersionTemplate("{{.Name}} 版本 {{.Version}}\n")
-	root.InitDefaultVersionFlag()
-	if flag := root.Flags().Lookup("version"); flag != nil {
-		flag.Usage = "显示版本"
-	}
 	root.InitDefaultHelpCmd()
 	root.InitDefaultCompletionCmd()
 	_ = root.RegisterFlagCompletionFunc("format", cobra.FixedCompletions(

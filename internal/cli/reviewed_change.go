@@ -126,7 +126,10 @@ func (a stagedCommand) run(cmd *cobra.Command, o *options) error {
 	if profile == nil {
 		return errors.New("bam: configured environment required")
 	}
-	dir := filepath.Join(layout.ToolDir(profile.Name), "changes")
+	dir, err := changeDirectory(layout, profile.Name, false)
+	if err != nil {
+		return err
+	}
 	if a.plan {
 		st, err := store.Open(dir)
 		if err != nil {

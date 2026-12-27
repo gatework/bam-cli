@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## v0.9.0（2026-12-27）
+
+- 按环境加载 BAM 配置、SSH 信任与凭据，变更记录统一放入 `data/changes/bam/`。
+- 主机操作独立保存计划，恢复时核验计划及其引用。修复未初始化时的版本查询。
+
+**目录切换要求**：默认根为 `~/.gatework`，可通过 `GATEWORK_HOME` 选择全新绝对路径。先停止旧写入者并保留只读副本。用新版 NetOps CLI 执行 `netops settings migrate --from-config DIR --dry-run --json` 预览配置。重新部署凭据并重建缓存，旧记录只用原工具查看。参阅[布局和迁移步骤](https://github.com/gatework/netops/blob/v2.4.0/docs/layout-v3.md)。
+
 ## v0.8.0（2026-12-26）
 
 - 适配 NetOps v2，使用按版本隔离的环境和统一的 `gatework.operation.v2` 操作文档。旧版数据保留只读，按原回执核对未决操作。

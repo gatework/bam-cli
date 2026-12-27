@@ -172,3 +172,58 @@ func TestNamedEnvironmentNeverFallsBackToDefault(t *testing.T) {
 		t.Fatal("mismatched scope accepted")
 	}
 }
+
+func TestManagedSettings(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("GATEWORK_HOME", root)
+	t.Setenv("GATEWORK_ENVIRONMENT", "lab")
+	t.Setenv("BAM_CONFIG", "")
+	if err := os.WriteFile(filepath.Join(root, "gatework.yml"), []byte("layout_version: 3\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	base := filepath.Join(root, "environments", "lab")
+	dir := filepath.Join(base, "config")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "bam.yml")
+	write := func(doc string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(doc), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("ssh: {proxy_hosts: [appliance.example], identity_file: ../secrets/id}\n")
+	cfg, selected, err := LoadEnvironment(t.Context(), "", "lab")
+	if err != nil || selected != path || cfg.Environment != "lab" ||
+		cfg.SSH.IdentityFile != filepath.Join(base, "secrets", "id") ||
+		cfg.SSH.KnownHosts != filepath.Join(dir, "known_hosts") ||
+		cfg.SSH.ProxyKnownHosts != filepath.Join(dir, "bam-proxy.known_hosts") {
+		t.Fatalf("managed settings = %+v, %q, %v", cfg, selected, err)
+	}
+	if entries, err := os.ReadDir(base); err != nil || len(entries) != 1 {
+		t.Fatalf("settings read created runtime files: %v, %v", entries, err)
+	}
+	outside := filepath.Join(t.TempDir(), "valid.yml")
+	if err := os.WriteFile(outside, []byte("bam: {}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "alias.yml")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range []string{outside, link} {
+		if _, _, err := LoadEnvironment(t.Context(), file, "lab"); err == nil {
+			t.Errorf("accepted external config %s", file)
+		}
+	}
+	for _, document := range []string{
+		"environment: other", "ssh: {known_hosts: ../../other/config/known_hosts}",
+		"ssh: {identity_file: id}", "bam: {ca_file: ../ca.pem}",
+	} {
+		write(document)
+		if _, _, err := LoadEnvironment(t.Context(), "", "lab"); err == nil {
+			t.Errorf("accepted invalid reference %s", document)
+		}
+	}
+}

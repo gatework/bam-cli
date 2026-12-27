@@ -1,5 +1,4 @@
-# 使用 --environment lab 并通过 --config 或 BAM_CONFIG 选择此文件时，取消下一行注释。
-# environment: lab
+# 放在所选环境的 config/bam.yml，环境由 --environment 或 GATEWORK_ENVIRONMENT 选择。
 # BAM 凭据通过 BAM_PASSWORD、BAM_API_TOKEN 或 BAM_BEARER_TOKEN 提供，三选一。
 bam:
   url: https://bam.example.test
@@ -42,7 +41,7 @@ ssh:
   # 仅列出受控代理端点。预览严格校验 bam-proxy.known_hosts，执行时允许更新指纹。
   # proxy_hosts: [192.0.2.10]
   username: operator
-  known_hosts: ~/.ssh/known_hosts
+  known_hosts: known_hosts
   # 密码用 BAM_SSH_PASSWORD 提供。使用 SSH 密钥时填写路径，口令用 BAM_SSH_PASSPHRASE 提供。
-  # identity_file: ~/.ssh/id_ed25519
+  # identity_file: ../secrets/id_ed25519
   host_timeout: 3s

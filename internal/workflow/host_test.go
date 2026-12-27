@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
 
 	"github.com/gatework/bam-cli/internal/workflow"
+	"github.com/gatework/netops/v2/evidence"
 	"github.com/gatework/netops/v2/store"
+	"github.com/gatework/netops/v2/store/journal"
 )
 
 type hostLab struct {
@@ -164,6 +167,110 @@ func TestHostResumeRejectsIncompleteReceipt(t *testing.T) {
 			_, err = workflow.RunHost(t.Context(), root, labRequest(), first.ID, opts, lab, nil)
 			if err == nil || lab.allocations != 1 || lab.attachments != before {
 				t.Fatalf("incomplete receipt replayed: allocations=%d attachments=%d err=%v", lab.allocations, lab.attachments, err)
+			}
+		})
+	}
+}
+
+func TestHostPlanSurvivesRelocation(t *testing.T) {
+	t.Parallel()
+	parent := t.TempDir()
+	root := filepath.Join(parent, "old")
+	lab := &hostLab{loseReply: true}
+	preview, err := workflow.RunHost(t.Context(), root, labRequest(), "", workflow.HostOptions{}, lab, nil)
+	if err != nil || preview.ID != "" || !evidence.Digest(preview.PlanDigest).Valid() {
+		t.Fatalf("preview: %+v, %v", preview, err)
+	}
+	path := filepath.Join("plans", preview.PlanDigest+".json")
+	body, err := os.ReadFile(filepath.Join(root, path))
+	if err != nil || string(evidence.DigestOf(body)) != preview.PlanDigest {
+		t.Fatalf("plan missing or damaged: %v", err)
+	}
+	for _, name := range []string{"journal.sqlite", "attempts", "owners"} {
+		if _, err := os.Stat(filepath.Join(root, name)); !os.IsNotExist(err) {
+			t.Fatalf("preview created %s", name)
+		}
+	}
+	opts := workflow.HostOptions{Apply: true}
+	first, err := workflow.RunHost(t.Context(), root, labRequest(), "", opts, lab, nil)
+	if !errors.Is(err, context.Canceled) || first.PlanDigest != preview.PlanDigest {
+		t.Fatalf("unbound attempt: %+v, %v", first, err)
+	}
+	moved := filepath.Join(parent, "new")
+	if err := os.Rename(root, moved); err != nil {
+		t.Fatal(err)
+	}
+	a, err := journal.OpenAttempt(t.Context(), moved, first.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Close(); err != nil || a.Plan != preview.PlanDigest {
+		t.Fatalf("journal points at another plan: %q %v", a.Plan, err)
+	}
+	done, err := workflow.RunHost(t.Context(), moved, labRequest(), first.ID, opts, lab, nil)
+	if err != nil || !done.Verified || done.PlanDigest != first.PlanDigest || lab.allocations != 1 || lab.attachments != 1 {
+		t.Fatalf("unexpected recovery: %+v %v", done, err)
+	}
+}
+
+func TestHostRejectsInconsistentPlan(t *testing.T) {
+	t.Parallel()
+	for _, damage := range []string{"missing", "changed", "receipt", "link"} {
+		t.Run(damage, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			lab := &hostLab{stopAfterAllocation: true}
+			opts := workflow.HostOptions{Apply: true}
+			first, err := workflow.RunHost(t.Context(), root, labRequest(), "", opts, lab, nil)
+			if !errors.Is(err, context.Canceled) || first.ID == "" {
+				t.Fatal(first, err)
+			}
+			st, err := store.OpenExisting(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(root, "plans", first.PlanDigest+".json")
+			switch damage {
+			case "missing":
+				err = os.Remove(path)
+			case "changed":
+				err = os.WriteFile(path, []byte("{}"), 0600)
+			case "receipt":
+				first.Records[0].PTR = !first.Records[0].PTR
+				_, err = st.WriteJSON(t.Context(), filepath.Join("attempts", first.ID, "host.json"), first)
+			case "link":
+				other := filepath.Join(t.TempDir(), "plan.json")
+				if err = os.Rename(path, other); err == nil {
+					err = os.Symlink(other, path)
+				}
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			lab.stopAfterAllocation = false
+			if _, err := workflow.RunHost(t.Context(), root, labRequest(), first.ID, opts, lab, nil); err == nil || lab.allocations != 1 || lab.attachments != 0 {
+				t.Fatalf("replayed damaged history: %v", err)
+			}
+		})
+	}
+}
+
+func TestHostRejectsLinkedLedger(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{".locks", "owners", "plans", "attempts", "journal.sqlite"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			root, foreign := t.TempDir(), t.TempDir()
+			if err := os.Symlink(foreign, filepath.Join(root, name)); err != nil {
+				t.Fatal(err)
+			}
+			lab := &hostLab{}
+			_, err := workflow.RunHost(t.Context(), root, labRequest(), "", workflow.HostOptions{Apply: true}, lab, nil)
+			if err == nil || lab.allocations != 0 || lab.attachments != 0 {
+				t.Fatalf("accepted linked ledger %s", name)
+			}
+			if entries, err := os.ReadDir(foreign); err != nil || len(entries) != 0 {
+				t.Fatal(entries, err)
 			}
 		})
 	}

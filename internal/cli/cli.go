@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"runtime/debug"
 	"strconv"
 	"time"
 
@@ -119,13 +118,22 @@ func (o *options) selectOutput(cmd *cobra.Command) error {
 }
 
 func newRoot(opts *options) *cobra.Command {
-	version := "devel"
-	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "(devel)" {
-		version = info.Main.Version
-	}
 	root := &cobra.Command{
 		Use: "bam", Short: "管理 BlueCat 的 DNS、DHCP 和 IP 地址",
-		Version: version, SilenceUsage: true, SilenceErrors: true,
+		SilenceUsage: true, SilenceErrors: true,
+	}
+	// Cobra's built-in version shortcut bypasses output selection and writes text.
+	version := root.Flags().BoolP("version", "v", false, "显示版本")
+	root.Args = argsCount(0)
+	root.RunE = func(cmd *cobra.Command, args []string) error {
+		if !*version {
+			return groupHelp(cmd, args)
+		}
+		if opts.json {
+			ncli.SetResultSchema(cmd, "bam.version.v1")
+			return ncli.WriteCommandResult(cmd, map[string]string{"version": ncli.Version()}, nil)
+		}
+		return term.Printf(cmd.OutOrStdout(), "bam 版本 %s\n", ncli.Version())
 	}
 	root.PersistentPreRunE = func(cmd *cobra.Command, _ []string) error {
 		if err := opts.selectOutput(cmd); err != nil {
