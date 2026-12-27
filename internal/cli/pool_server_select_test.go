@@ -12,9 +12,9 @@ func TestSelectPoolServerFromInventory(t *testing.T) {
 	iface := deployment.Interface{ID: 12, Type: "NetworkInterface", Name: "ha.lab.test", ManagementAddress: netip.MustParseAddr("192.0.2.10"),
 		ServicesIPv4Address: netip.MustParseAddr("192.0.2.11"), ServicesIPv6Address: netip.MustParseAddr("2001:db8::11")}
 	published := deployment.Interface{ID: 13, Type: "PublishedInterface", Name: "public.lab.test", PrimaryAddress: netip.MustParseAddr("203.0.113.1")}
-	cluster := bddsDevice{Server: deployment.Server{ID: 10, Name: "ha", Type: "HAServer"}}
+	cluster := bddsDevice{ID: 10, Name: "ha", Type: "HAServer"}
 	cluster.Embedded.Interfaces = []deployment.Interface{iface, published}
-	member := bddsDevice{Server: deployment.Server{ID: 14, Name: "node-a", Type: "Server"}}
+	member := bddsDevice{ID: 14, Name: "node-a", Type: "Server"}
 	member.Embedded.Interfaces = []deployment.Interface{{ID: 15, Type: "NetworkInterface", Name: "node-a.lab.test",
 		ManagementAddress: netip.MustParseAddr("192.0.2.14"), ServicesIPv4Address: iface.ServicesIPv4Address}}
 	cluster.Embedded.Members = []bddsDevice{member}
