@@ -33,3 +33,11 @@ rules:
   - name: settings are independent of the workflows
     packages: [./internal/config]
     deny: [./internal/cli, ./internal/cache, ./cmd/bam]
+
+  - name: operators reuse workflows and never dial directly
+    packages: [./operator]
+    deny: [./cmd/..., github.com/gatework/net-connector/...]
+
+  - name: registration is transport independent
+    packages: [./registration]
+    deny: [./internal/..., ./operator, ./cmd/..., github.com/spf13/...]
