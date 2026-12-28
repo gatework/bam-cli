@@ -1,6 +1,6 @@
 # bam-cli
 
-Follow [gatework Go standards (go-standards/STANDARD.md)](https://github.com/gatework/go-standards/blob/v1.3.0/STANDARD.md). Run `make check`.
+Follow [gatework Go standards (go-standards/STANDARD.md)](https://github.com/gatework/go-standards/blob/v1.4.0/STANDARD.md). Run `make check`.
 
 - Keep BAM changes scoped to the selected configuration and view or parent resource.
 - Preflight every selected view before writing. Preview steps and record committed operations and deployment IDs when execution is interrupted.
