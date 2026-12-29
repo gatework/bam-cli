@@ -121,7 +121,7 @@ func configLayout(t *testing.T) (string, string) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "gatework.yml"), []byte("layout_version: 3\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "gatework.yml"), []byte("layout_version: 4\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	return home, dir
@@ -134,7 +134,7 @@ func cacheConfig(t *testing.T, signer ssh.Signer, first, second string) (string,
 	if err := os.WriteFile(filepath.Join(dir, "known_hosts"), []byte(hosts), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	profile := fmt.Sprintf("ssh:\n  username: test\n  known_hosts: known_hosts\n  host_timeout: 1s\n  hosts: [%q, %q]\n", first, second)
+	profile := fmt.Sprintf("cache_node_ssh:\n  username: test\n  known_hosts: known_hosts\n  host_timeout: 1s\n  hosts: [%q, %q]\n", first, second)
 	path := filepath.Join(dir, "bam.yml")
 	if err := os.WriteFile(path, []byte(profile), 0o600); err != nil {
 		t.Fatal(err)

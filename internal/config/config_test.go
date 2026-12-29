@@ -12,7 +12,7 @@ func TestStrictYAML(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ name, document string }{
 		{"secret field", "bam: {api_token: hidden}"},
-		{"mixed documents", "dns: {}\n---\nssh: {}"},
+		{"mixed documents", "dns: {}\n---\ncache_node_ssh: {}"},
 		{"userinfo", "bam: {url: 'https://user:secret@example.test'}"},
 		{"duplicate views", "dns: {view_groups: {site: [10, 10]}}"},
 	} {
@@ -36,7 +36,7 @@ func TestLoadKeepsProxyKnownHostsSeparate(t *testing.T) {
 	profile := filepath.Join(dir, "bam.yml")
 	check := func(strict string, wantError bool) {
 		t.Helper()
-		input := fmt.Sprintf("ssh: {proxy_hosts: [proxy.example.test], known_hosts: %q}", strict)
+		input := fmt.Sprintf("cache_node_ssh: {proxy_hosts: [proxy.example.test], known_hosts: %q}", strict)
 		if err := os.WriteFile(profile, []byte(input), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -93,7 +93,7 @@ func TestProxyAndStrictHostKeyFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, strict := range []string{"bam-proxy.known_hosts", proxy, "link", "hardlink", "separate"} {
-		body := fmt.Sprintf("ssh: {known_hosts: %q, proxy_hosts: [proxy.example.test]}", strict)
+		body := fmt.Sprintf("cache_node_ssh: {known_hosts: %q, proxy_hosts: [proxy.example.test]}", strict)
 		if err := os.WriteFile(path, []byte(body), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -178,7 +178,7 @@ func TestManagedSettings(t *testing.T) {
 	t.Setenv("GATEWORK_HOME", root)
 	t.Setenv("GATEWORK_ENVIRONMENT", "lab")
 	t.Setenv("BAM_CONFIG", "")
-	if err := os.WriteFile(filepath.Join(root, "gatework.yml"), []byte("layout_version: 3\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "gatework.yml"), []byte("layout_version: 4\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	base := filepath.Join(root, "environments", "lab")
@@ -193,7 +193,7 @@ func TestManagedSettings(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write("ssh: {proxy_hosts: [appliance.example], identity_file: ../secrets/id}\n")
+	write("cache_node_ssh: {proxy_hosts: [appliance.example], identity_file: ../secrets/id}\n")
 	cfg, selected, err := LoadEnvironment(t.Context(), "", "lab")
 	if err != nil || selected != path || cfg.Environment != "lab" ||
 		cfg.SSH.IdentityFile != filepath.Join(base, "secrets", "id") ||
@@ -218,8 +218,8 @@ func TestManagedSettings(t *testing.T) {
 		}
 	}
 	for _, document := range []string{
-		"environment: other", "ssh: {known_hosts: ../../other/config/known_hosts}",
-		"ssh: {identity_file: id}", "bam: {ca_file: ../ca.pem}",
+		"environment: other", "cache_node_ssh: {known_hosts: ../../other/config/known_hosts}",
+		"cache_node_ssh: {identity_file: id}", "bam: {ca_file: ../ca.pem}",
 	} {
 		write(document)
 		if _, _, err := LoadEnvironment(t.Context(), "", "lab"); err == nil {

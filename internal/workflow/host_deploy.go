@@ -60,34 +60,23 @@ func (e *hostExecution) deploy(ctx context.Context) error {
 		return errors.New("bam: deployment outcome unknown, refusing to resubmit")
 	}
 	for i := range results {
-		if results[i].TaskID > 0 {
-			task := deployment.Task{ID: results[i].TaskID, State: deployment.State(results[i].State)}
-			if err := taskError(task); err != nil {
-				if _, unknown := errors.AsType[*deployment.StateError](err); !unknown || !e.options.Wait {
-					return err
-				}
-				// An unconfirmed earlier submission cannot authorize another dispatch.
-				if err := waitDeploymentsOnce(ctx, e.tasks, results, i); err != nil {
-					return errors.Join(err, e.persistDeployments(ctx))
-				}
-				if err := e.persistDeployments(ctx); err != nil {
-					return err
-				}
+		if results[i].TaskID == 0 {
+			if err := ctx.Err(); err != nil {
+				return err
 			}
-			continue
+			results[i].State = "write_intent"
+			if err := e.save(ctx, e.run); err != nil {
+				return err
+			}
+			target := Target{ServerID: results[i].ServerID}
+			result, err := submitDeployment(ctx, e.tasks, deployment.DNS, target, e.options.Wait, nil)
+			results[i] = result
+			_, duplicate := deploymentTasks(results)
+			if err = errors.Join(err, duplicate, e.persistDeployments(ctx)); err != nil {
+				return err
+			}
 		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		results[i].State = "write_intent"
-		if err := e.save(ctx, e.run); err != nil {
-			return err
-		}
-		target := Target{ServerID: results[i].ServerID}
-		result, err := submitDeployment(ctx, e.tasks, deployment.DNS, target, e.options.Wait, nil)
-		results[i] = result
-		_, duplicate := deploymentTasks(results)
-		if err = errors.Join(err, duplicate, e.persistDeployments(ctx)); err != nil {
+		if err := e.confirmSubmission(ctx, i); err != nil {
 			return err
 		}
 	}
@@ -98,6 +87,18 @@ func (e *hostExecution) deploy(ctx context.Context) error {
 	deadline, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	err = waitDeployments(deadline, e.tasks.Tasks(), deployment.DNS, results, pending)
+	return errors.Join(err, e.persistDeployments(ctx))
+}
+
+// A newly saved task and a resumed one have the same dispatch barrier.
+// A task ID alone cannot establish progress on an unrecognized state.
+func (e *hostExecution) confirmSubmission(ctx context.Context, i int) error {
+	d := e.run.Deployments[i]
+	err := taskError(deployment.Task{ID: d.TaskID, State: deployment.State(d.State)})
+	if _, unknown := errors.AsType[*deployment.StateError](err); !unknown || !e.options.Wait {
+		return err
+	}
+	err = waitDeploymentsOnce(ctx, e.tasks, e.run.Deployments, i)
 	return errors.Join(err, e.persistDeployments(ctx))
 }
 

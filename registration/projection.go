@@ -8,6 +8,8 @@ import (
 	"net/netip"
 	"regexp"
 	"strings"
+
+	"github.com/gatework/bam/deployment"
 )
 
 var label = regexp.MustCompile(`^[[:alnum:]_*][[:alnum:]._:/ *+-]{0,252}$`)
@@ -66,6 +68,7 @@ func projectValue(v any, field, rr string) any {
 				break
 			}
 		}
+		projectDeployment(out, val)
 		for k, item := range val {
 			key := strings.ToLower(strings.ReplaceAll(k, "_", ""))
 			if publicField(key) {
@@ -81,6 +84,27 @@ func projectValue(v any, field, rr string) any {
 		return val
 	}
 	return nil
+}
+
+// Keep service and progress available offline without publishing arbitrary
+// service names, messages, or deployment-shaped fields of other resources.
+func projectDeployment(out, val map[string]any) {
+	kind, _ := val["type"].(string)
+	switch deployment.Kind(kind) {
+	case deployment.KindFull, deployment.KindDifferential, deployment.KindQuick, deployment.KindValidation, deployment.KindSelective:
+	default:
+		return
+	}
+	value, _ := val["service"].(string)
+	switch service := deployment.Service(value); service {
+	case deployment.DNS, deployment.DHCPv4, deployment.DHCPv6, deployment.TFTP:
+		out["service"] = service
+	}
+	if pct, ok := val["percentComplete"].(json.Number); ok {
+		if n, err := pct.Int64(); err == nil && n >= 0 && n <= 100 {
+			out["percentComplete"] = n
+		}
+	}
 }
 
 // Never descend into an opaque payload as though it were a resource.

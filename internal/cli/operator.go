@@ -64,6 +64,7 @@ func QueryRoutes() []op.Route {
 	linked := []op.Route{
 		{Path: "config.show", Effect: "read"},
 		{Path: "config.check", Effect: "read"},
+		{Path: "host.status", Effect: "read", Operands: "execution_id"},
 		{Path: "ipam.address.get", Effect: "read", Operands: "target", Flags: "detail"},
 	}
 	routes := append(snapshotRoutes(), addressRoute())

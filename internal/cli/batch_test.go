@@ -20,7 +20,7 @@ func TestBatchReportsInvalidItemsAndContinues(t *testing.T) {
 	t.Setenv("BAM_SSH_PASSWORD", "")
 	dir := t.TempDir()
 	config := filepath.Join(dir, "bam.yml")
-	if err := os.WriteFile(config, []byte("ssh: {username: operator, hosts: [192.0.2.1]}"), 0o600); err != nil {
+	if err := os.WriteFile(config, []byte("cache_node_ssh: {username: operator, hosts: [192.0.2.1]}"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	list := filepath.Join(dir, "tasks.yml")

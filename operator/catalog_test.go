@@ -145,3 +145,21 @@ func TestChangeReviewReferences(t *testing.T) {
 		}
 	}
 }
+
+func TestHostStatusAccess(t *testing.T) {
+	t.Parallel()
+	reg, err := op.NewRegistry(operator.Operations())
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, ok := reg.Lookup("bam.host.status")
+	permission, scope := item.ManagedAccess()
+	if !ok || item.Effect != "read" || permission != "sensitive_read" || scope != "environment" {
+		t.Fatalf("status access: %t %s %s", ok, permission, scope)
+	}
+	for _, id := range []string{"../receipt", strings.Repeat("0", 31), strings.Repeat("0", 32)} {
+		if err := reg.ValidateArguments(item.ID, map[string]any{"execution_id": id}); (err == nil) != (len(id) == 32) {
+			t.Errorf("%q: %v", id, err)
+		}
+	}
+}

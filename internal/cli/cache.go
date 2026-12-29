@@ -75,7 +75,7 @@ func (o *options) cacheOperation(cmd *cobra.Command, settings config.SSH, hosts 
 		hosts = settings.Hosts
 	}
 	if len(hosts) == 0 {
-		return nil, invalid("请用 --server 或 ssh.hosts 指定至少一台服务器")
+		return nil, invalid("请用 --server 或 cache_node_ssh.hosts 指定至少一台服务器")
 	}
 	targets, err := cacheTargets(settings, hosts)
 	if err != nil {
@@ -106,7 +106,7 @@ func cacheTargets(settings config.SSH, hosts []string) ([]cacheHost, error) {
 	for _, host := range settings.ProxyHosts {
 		target, err := cache.Target(host)
 		if err != nil {
-			return nil, invalid("ssh.proxy_hosts 中含有无效的代理地址")
+			return nil, invalid("cache_node_ssh.proxy_hosts 中含有无效的代理地址")
 		}
 		proxies[target.Address(22)] = true
 	}

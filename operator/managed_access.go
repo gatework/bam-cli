@@ -8,7 +8,7 @@ func managedAccess(ops []native.Operation) []native.Operation {
 	return native.DeclareAccess(ops, []native.AccessGroup{
 		{Effect: "collect+plan", Permission: "collect+plan", Scope: "environment", Names: "change.plan"},
 		{Effect: "verify", Permission: "verify", Scope: "receipt", Names: "change.verify"},
-		{Effect: "read", Permission: "sensitive_read", Scope: "environment", Names: "change.show config.check config.show"},
+		{Effect: "read", Permission: "sensitive_read", Scope: "environment", Names: "change.show config.check config.show host.status"},
 		{Effect: "read", Permission: "read", Scope: "environment", Names: `
 			bdds deploy.status dhcp-pool
 			dhcp.range.get dhcp.range.list dhcp.reservation.get dhcp.reservation.list

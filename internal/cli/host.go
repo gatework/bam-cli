@@ -9,6 +9,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/gatework/bam-cli/internal/config"
 	"github.com/gatework/bam-cli/internal/workflow"
 	"github.com/gatework/bam/deployment"
 	"github.com/gatework/netops/v2/bootstrap"
@@ -42,7 +43,7 @@ func hostCommands(o *options) *cobra.Command {
 			})(cmd, args)
 		})
 	root.Long = "给出 IPv4 时自动查找唯一所属网段。给出网段时优先复用已有静态地址，否则分配一次。\n" +
-		"先预检全部视图并在本机保存计划，写入后回读核验。中断后请用 bam host resume 查看回执。"
+		"先预检全部视图并在本机保存计划，写入后回读核验。中断后请用 bam host status 查看本地回执，bam host resume 在线核对。"
 	o.dnsFlags(root, false, true)
 	root.Flags().BoolVar(&ptr, "ptr", false, "仅为新建 Host 启用 PTR")
 	root.Example = helpExamples(
@@ -73,7 +74,9 @@ func hostCommands(o *options) *cobra.Command {
 		cmd.Flags().BoolVar(&o.deploy, "deploy", false, "核验后完整部署 DNS，单独使用只预览部署目标")
 		cmd.Flags().BoolVar(&o.wait, "wait", false, "与 --apply --deploy 一起使用，等待部署结果")
 	}
-	root.AddCommand(resume)
+	status := command("status <执行ID>", "离线核对本地 Host 回执、各视图与部署进度", 1, o.hostStatus)
+	ncli.SetCommandScope(status, "offline_read", "sensitive")
+	root.AddCommand(resume, status)
 	return root
 }
 
@@ -113,20 +116,11 @@ func (o *options) runHost(cmd *cobra.Command, api *session, req workflow.HostReq
 	if err != nil {
 		return err
 	}
-	home, _ := os.UserHomeDir()
-	layout := bootstrap.Env{App: "bam", Home: home, Environ: bootstrap.Environ(os.Environ())}
-	dir, err := changeDirectory(layout, env, true)
+	dir, scope, err := hostLedger(api.settings, env)
 	if err != nil {
 		return err
 	}
-	origin, err := url.Parse(api.settings.BAM.URL)
-	if err != nil {
-		return errors.New("BAM 地址无效")
-	}
-	req.Scope, err = scopeFingerprint([]any{env, strings.ToLower(origin.Scheme + "://" + origin.Host), api.settings.BAM.ConfigurationID})
-	if err != nil {
-		return err
-	}
+	req.Scope = scope
 	run, runErr := workflow.RunHost(cmd.Context(), dir, req, resume, flags, &hostService{api: api}, deployment.New(api.client))
 	if runErr != nil && run.ID == "" {
 		return runErr
@@ -173,4 +167,63 @@ func (o *options) runHost(cmd *cobra.Command, api *session, req workflow.HostReq
 		return o.previewHint(cmd, "")
 	}
 	return runErr
+}
+
+func hostLedger(settings config.Settings, env string) (string, string, error) {
+	home, _ := os.UserHomeDir()
+	layout := bootstrap.Env{App: "bam", Home: home, Environ: bootstrap.Environ(os.Environ())}
+	dir, err := changeDirectory(layout, env, true)
+	if err != nil {
+		return "", "", err
+	}
+	origin, err := url.Parse(settings.BAM.URL)
+	if err != nil {
+		return "", "", errors.New("BAM 地址无效")
+	}
+	scope, err := scopeFingerprint([]any{env, strings.ToLower(origin.Scheme + "://" + origin.Host), settings.BAM.ConfigurationID})
+	if err != nil {
+		return "", "", err
+	}
+
+	return dir, scope, nil
+}
+
+func (o *options) hostStatus(cmd *cobra.Command, args []string) error {
+	if !executionReference.MatchString(args[0]) {
+		return ncli.WithIssue(invalid("需要 32 位小写十六进制执行 ID"), "execution_id", "invalid_value")
+	}
+	settings, _, err := load(cmd, o)
+	if err != nil {
+		return err
+	}
+	dir, scope, err := hostLedger(settings, o.environment.name)
+	if err != nil {
+		return err
+	}
+	status, err := workflow.ReadHostStatus(cmd.Context(), dir, args[0], scope)
+	if err != nil {
+		return err
+	}
+	if o.json {
+		return emit(cmd, o, status)
+	}
+	out := cmd.OutOrStdout()
+	fmt.Fprintf(out, "本地回执 %s · 未连接 BAM\n", status.ID)
+	switch status.ReviewState {
+	case "review_resume":
+		fmt.Fprintf(out, "关联尚未全部核验。获授权后在线预检 bam host resume %s\n", status.ID)
+	case "review_deployments":
+		fmt.Fprintln(out, "关联已核验。请逐台核对部署任务或告警，勿重复提交。")
+	default:
+		fmt.Fprintln(out, "关联已核验。本次记录中无待复核部署。")
+	}
+	fmt.Fprintln(out, "计划摘要", status.PlanDigest)
+	fmt.Fprintln(out, "地址分配", status.Allocation.State, status.Address.IP)
+	for _, v := range status.Records {
+		fmt.Fprintf(out, "视图 %d  区域 %d  Host %d  %s\n", v.ViewID, v.ZoneID, v.RecordID, v.Write.State)
+	}
+	for _, d := range status.Deployments {
+		fmt.Fprintf(out, "服务器 %d  DNS  任务 %d  %s\n", d.ServerID, d.TaskID, d.State)
+	}
+	return nil
 }

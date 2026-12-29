@@ -141,15 +141,8 @@ func (r *Deployment) terminal() bool {
 }
 
 func taskError(task deployment.Task) error {
-	switch task.State { //nolint:exhaustive // Unknown and future states require confirmation.
-	case deployment.StateCompleted, deployment.StateCompletedWithWarnings, deployment.StateQueued,
-		deployment.StatePending, deployment.StateRunning, deployment.StateCancelling:
-		return nil
-	case deployment.StateFailed, deployment.StateCancelled:
-		return &deployment.FailureError{Task: task}
-	default:
-		return &deployment.StateError{Task: task}
-	}
+	_, err := task.Outcome()
+	return err
 }
 
 func submitDeployments(ctx context.Context, client *deployment.Client, service deployment.Service, servers []Target, wait bool, options []bam.WriteOption) ([]Deployment, error) {

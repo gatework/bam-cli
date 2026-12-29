@@ -177,10 +177,10 @@ func RunWorker(ctx context.Context, in io.Reader, out io.Writer) int {
 // ValidateAuthentication checks local credentials before starting any SSH worker.
 func ValidateAuthentication(username, identityFile string, password secret.Secret) error {
 	if username == "" {
-		return errors.New("请在 bam.yml 中设置 ssh.username")
+		return errors.New("请在 bam.yml 中设置 cache_node_ssh.username")
 	}
 	if identityFile == "" && password.Empty() {
-		return errors.New("缺少 SSH 凭据，请设置 BAM_SSH_PASSWORD，或配置 ssh.identity_file")
+		return errors.New("缺少 SSH 凭据，请设置 BAM_SSH_PASSWORD，或配置 cache_node_ssh.identity_file")
 	}
 	return nil
 }

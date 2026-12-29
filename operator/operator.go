@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	domain "github.com/gatework/bam-cli/internal/cli"
+	"github.com/gatework/bam-cli/internal/workflow"
 	op "github.com/gatework/netops/v2/operator"
 )
 
@@ -34,11 +35,15 @@ func Operations() []op.Operation {
 			}
 		}
 		switch {
-		case item.ID == "bam.change.show":
-			// BAM stores a staged plan by digest. The execution ID belongs
-			// only to verify, which opens an attempt before loading its plan.
+		case item.ID == "bam.change.show" || item.ID == "bam.host.status":
+			// A host execution ID and a staged change digest are distinct references.
 			props, _ := item.InputSchema["properties"].(map[string]any)
-			props["reference"] = map[string]any{"type": "string", "pattern": "^[a-f0-9]{64}$", "description": "计划摘要"}
+			if item.ID == "bam.host.status" {
+				item.OutputSchema = op.ResultSchemaFor[workflow.HostStatus]()
+				props["execution_id"] = map[string]any{"type": "string", "pattern": "^[a-f0-9]{32}$", "description": "Host 执行 ID"}
+			} else {
+				props["reference"] = map[string]any{"type": "string", "pattern": "^[a-f0-9]{64}$", "description": "计划摘要"}
+			}
 			validate, invoke := op.InputValidator(item.InputSchema), item.Invoke
 			item.Invoke = func(ctx context.Context, input map[string]any) (map[string]any, error) {
 				if err := validate(input); err != nil {
