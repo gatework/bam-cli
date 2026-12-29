@@ -34,7 +34,7 @@ dhcp:
   default_dns: [192.0.2.53, 192.0.2.54]
 ipam:
   protected_network_ids: [60]
-ssh:
+cache_node_ssh:
   hosts: [cache1.example.test, cache2.example.test]
   # 按连接 IP 或 IP:端口为缓存节点标注设备名称。
   # host_names: {192.0.2.10: BDDS01}

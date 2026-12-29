@@ -520,3 +520,24 @@ func TestHostDefaultsResolveScopeBeforeWriting(t *testing.T) {
 		f.check(t)
 	}
 }
+
+func TestHostStatusLocalOnly(t *testing.T) {
+	f := hostFixture{reject: 11}
+	path := f.setup(t)
+	run := addHost(t, path, false, "--view-group", "site", "192.0.2.0/24", "--apply")
+	t.Setenv("BAM_BEARER_TOKEN", "")
+	code, body, stderr := invoke(t, path, "host", "status", run.ID)
+	var got struct {
+		workflow.HostRun
+		Next string `json:"review_state"`
+	}
+	if code != 0 || json.Unmarshal([]byte(body), &got) != nil || got.Next != "review_resume" || got.ID != run.ID || got.PlanDigest != run.PlanDigest || got.Verified || got.Address.ID != 51 || len(got.Records) != 5 || got.Records[1].Write.State != "rejected" || strings.Contains(body, "original") || strings.Contains(body, "scope") {
+		t.Fatalf("local status %d %s %s", code, body, stderr)
+	}
+	for _, args := range [][]string{{run.ID, "--apply"}, {run.ID, "--environment", "other"}, {"../ledger"}} {
+		if code, _, _ := invoke(t, path, append([]string{"host", "status"}, args...)...); code == 0 {
+			t.Errorf("accepted %v", args)
+		}
+	}
+	f.check(t, "networks/50/addresses", "zones/110/resourceRecords", "zones/111/resourceRecords")
+}

@@ -1,5 +1,6 @@
 declared:
   - ./operator
+  - ./command
   - ./registration
   - ./cmd/bam
   - ./internal/cli
@@ -12,7 +13,7 @@ declared:
 rules:
   - name: command entry point
     packages: [./cmd/bam]
-    only_local: [./internal/cli, ./internal/cache]
+    only_local: [./command]
   - name: CLI consumes the cache workflow and settings
     packages: [./internal/cli]
     only_local: [./internal/report, ./internal/appliance, ./internal/cache, ./internal/config, ./internal/workflow, ./registration]
@@ -41,3 +42,7 @@ rules:
   - name: registration is transport independent
     packages: [./registration]
     deny: [./internal/..., ./operator, ./cmd/..., github.com/spf13/...]
+
+  - name: native and unified commands share one entry point
+    packages: [./command]
+    only_local: [./internal/cli, ./internal/cache]

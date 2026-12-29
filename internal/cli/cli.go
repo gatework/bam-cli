@@ -72,8 +72,7 @@ func runWithInput(ctx context.Context, args []string, out, stderr io.Writer, in 
 	defer output.Finish(&exitCode)
 	root.SetOut(output)
 	root.SetErr(stderr)
-	configureChineseHelp(root)
-	cmd, err := root.ExecuteContextC(ctx)
+	cmd, err := executeCLI(ctx, root)
 	if opts.cancel != nil {
 		defer opts.cancel()
 	}
@@ -230,6 +229,12 @@ func configureGroups(group *cobra.Command) {
 		return
 	}
 	if group.RunE == nil {
+		// The help handler is not a business operation. Keep discovery in
+		// sync with the CLI's required-subcommand check below.
+		if group.Annotations == nil {
+			group.Annotations = make(map[string]string)
+		}
+		group.Annotations["gatework.dev/help-group"] = "true"
 		group.Args = argsCount(0)
 		group.RunE = groupHelp
 	}

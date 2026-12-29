@@ -5,8 +5,8 @@ go 1.27.0
 require (
 	github.com/gatework/bam v0.7.0
 	github.com/gatework/expect v0.12.1
-	github.com/gatework/net-connector v0.31.1
-	github.com/gatework/netops/v2 v2.9.0
+	github.com/gatework/net-connector v0.32.0
+	github.com/gatework/netops/v2 v2.12.0
 	github.com/gliderlabs/ssh v0.3.8
 	github.com/miekg/dns v1.1.73
 	github.com/muesli/cancelreader v0.2.2

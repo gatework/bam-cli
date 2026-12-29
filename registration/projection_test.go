@@ -47,3 +47,14 @@ func TestPublicProjectionRejectsOpaqueDataShapesAndLinks(t *testing.T) {
 		t.Fatalf("public projection leaked opaque content: %s, %v", got, err)
 	}
 }
+
+func TestPublicDeploymentTaskRetainsOnlyRecognizedProgress(t *testing.T) {
+	t.Parallel()
+	raw := json.RawMessage(`[{"type":"FullDeployment","service":"DNS","percentComplete":82,"message":"private"},
+		{"type":"QuickDeployment","service":"private","percentComplete":101},
+		{"type":"GenericRecord","service":"DHCPv6","percentComplete":25}]`)
+	got, err := registration.PublicQueryResult(raw)
+	if err != nil || string(got) != `[{"percentComplete":82,"service":"DNS","type":"FullDeployment"},{"type":"QuickDeployment"},{"type":"GenericRecord"}]` {
+		t.Fatalf("deployment projection %s: %v", got, err)
+	}
+}

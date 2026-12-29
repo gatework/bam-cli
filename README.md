@@ -2,9 +2,9 @@
 
 `bam` 是管理 BlueCat Address Manager（BAM）和 DNS/DHCP Server（BDDS）的 Go 命令行工具，以 BAM 9.6 REST v2 为基线。
 
-## 升级到 v0.9.0
+## 升级到 v0.10.0
 
-本版继续使用 BAM SDK v0.6.0，设备查询、批次和执行记录改用 Gatework 目录布局 v3。切换前保留原程序和原数据，按原回执核实未决变更。新目录没有旧回执时，先回读 BAM 核对状态，避免重复写入。
+本版继续使用 BAM SDK v0.7.0，设备查询、批次和执行记录改用 Gatework 目录布局 v4。缓存节点的 SSH 专用参数迁至 `cache_node_ssh`。切换前保留原程序和原数据，按原回执核实未决变更。新目录没有旧回执时，先回读 BAM 核对状态，避免重复写入。
 
 ## 常用操作
 
@@ -59,8 +59,8 @@ bin/bam config check
 - 查询快照与登记存入当前环境的 `data/environment.sqlite`。诊断默认使用 stderr，显式开启根配置的 `logging.file.enabled` 后额外写入 `logs/bam/diagnostic-*.jsonl` 并轮转。
 - 受审变更保存在 `data/changes/bam/`，主机操作独立保存在 `data/changes/bam/hosts/`。两个账本各有 `plans/`、`journal.sqlite` 和 `attempts/`。搬迁前停写并核对未决操作，连同 `hosts/owners/` 和完整数据库文件组一起备份。缓存清理不影响这两套记录。
 - `bam.url` 仅接受 HTTPS，可带 `/api/v2`。内部 CA 用 `bam.ca_file` 指定。BAM 凭据通过环境变量提供，`BAM_PASSWORD`、`BAM_API_TOKEN` 和 `BAM_BEARER_TOKEN` 三选一。密码和 API 令牌还需配置 `bam.username`。YAML 中的 `bam.password` 和 `ssh.password` 会触发配置错误。
-- BDDS 通过 `ssh.identity_file` 使用 SSH 密钥，密钥口令由 `BAM_SSH_PASSPHRASE` 提供。密码认证使用 `BAM_SSH_PASSWORD`。交互终端缺少 SSH 凭据时可以按提示输入隐藏密码。脚本应提前提供凭据。
-- 普通 SSH 目标须先核验密钥并加入 `known_hosts`。只有获准自动更新指纹的受控代理才列入 `ssh.proxy_hosts`。代理专用文件为配置目录下的 `bam-proxy.known_hosts`，须与常规指纹文件分开。预览会连接 SSH 并严格校验已登记指纹，未知或已变化的密钥会阻止预检，预览不会新增或修改指纹。`--apply` 允许登记或替换受控代理的密钥，请先核实代理路径。
+- BDDS 通过 `cache_node_ssh.identity_file` 使用 SSH 密钥，密钥口令由 `BAM_SSH_PASSPHRASE` 提供。密码认证使用 `BAM_SSH_PASSWORD`。交互终端缺少 SSH 凭据时可以按提示输入隐藏密码。脚本应提前提供凭据。
+- 普通 SSH 目标须先核验密钥并加入 `known_hosts`。只有获准自动更新指纹的受控代理才列入 `cache_node_ssh.proxy_hosts`。代理专用文件为配置目录下的 `bam-proxy.known_hosts`，须与常规指纹文件分开。预览会连接 SSH 并严格校验已登记指纹，未知或已变化的密钥会阻止预检，预览不会新增或修改指纹。`--apply` 允许登记或替换受控代理的密钥，请先核实代理路径。
 
 ```sh
 bam config show
@@ -110,6 +110,7 @@ bam ip-assign 192.0.2.20
 bam ip-assign 192.0.2.21 02:00:00:00:00:21
 bam host node.example.com 192.0.2.8
 bam host node.example.com 192.0.2.0/24 --apply --deploy --wait
+bam host status "$EXECUTION_ID"
 bam host resume "$EXECUTION_ID"
 bam host resume "$EXECUTION_ID" --apply
 ```
@@ -125,6 +126,10 @@ bam host resume "$EXECUTION_ID" --apply
 配置已经一致时，重复执行相同的主机命令不会重新提交部署。已有保存回执需要补部署时，先用 `bam host resume "$EXECUTION_ID"` 核对，再用 `bam host resume "$EXECUTION_ID" --apply --deploy`。
 
 主机预检得到待执行操作后，客户端将计划保存在本机 `data/changes/bam/hosts/plans/<摘要>.json`，并在 JSON 中返回 `plan_digest`。预览不创建执行回执，不写 BAM。`--apply` 会重新预检并绑定本次实际执行的计划，预览摘要本身不授予写入权限。计划包含原网络标识、各视图与原有关联、地址和本次预检的部署目标。恢复时会核对计划、日志和回执，三者缺失或不一致时停止。请从同一备份恢复完整账本，保留旧版记录供旧工具只读核对。
+
+先运行 `bam host status "$EXECUTION_ID"` 离线查看这次执行的最后一份本地回执。该命令按环境、服务和配置核对执行号及原计划摘要，分别限制计划和回执在 4 MiB 以内。它不连接 BAM。MCP 的 `bam_host_status` 需要 `sensitive_read`，参数 `execution_id` 是 32 位小写十六进制字符串。只返回地址分配、视图关联与部署进度，不返回历史关联或服务端消息。
+
+`verified` 只确认地址与全部视图关联。查看 `review_state` 区分需要人工复核中断任务的 `review_resume`、需要核对部署或告警的 `review_deployments` 和本回执内无待核项的 `none`。未记录部署时，不可推断变更已生效。首次提交和恢复遇到未知部署状态都先保留任务号。启用 `--wait` 时先回读该任务，无法确认则停止后续提交。缺少可用任务号时必须先核对服务端历史。
 
 中断、待审批或部分成功时，请保留 `result.execution_id` 和当前环境工具目录中的 `hosts/attempts/<执行 ID>/host.json`。在原环境、BAM 服务和配置下运行 `bam host resume` 复查，确认后再加 `--apply`。已确认的关联和已取得任务 ID 的部署会保留。恢复时仍需显式选择部署和等待。并发保护只覆盖共享回执目录的进程。
 

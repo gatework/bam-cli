@@ -58,6 +58,8 @@ func reviewedChangeCommand(o *options) *cobra.Command {
 	f.StringVar(&a.edit.Value, "value", "", "目标 TTL 或名称")
 	cmd.MarkFlagsOneRequired("plan", "show", "apply", "verify")
 	cmd.MarkFlagsMutuallyExclusive("plan", "show", "apply", "verify")
+	ncli.DescribeChangeActions(cmd, []string{"object", "object-id", "scope", "value"}, []string{"confirm"})
+	ncli.SetChoices(f.Lookup("object"), "dns-txt-ttl", "dhcp-range-name", "ipam-network-name")
 	cmd.RunE = func(cmd *cobra.Command, _ []string) error {
 		if err := a.validateAction(cmd); err != nil {
 			return err

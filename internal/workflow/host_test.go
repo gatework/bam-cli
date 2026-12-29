@@ -215,7 +215,7 @@ func TestHostPlanSurvivesRelocation(t *testing.T) {
 
 func TestHostRejectsInconsistentPlan(t *testing.T) {
 	t.Parallel()
-	for _, damage := range []string{"missing", "changed", "receipt", "link"} {
+	for _, damage := range []string{"missing", "changed", "receipt", "link", "oversized_receipt"} {
 		t.Run(damage, func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
@@ -231,6 +231,8 @@ func TestHostRejectsInconsistentPlan(t *testing.T) {
 			}
 			path := filepath.Join(root, "plans", first.PlanDigest+".json")
 			switch damage {
+			case "oversized_receipt":
+				err = os.Truncate(filepath.Join(root, "attempts", first.ID, "host.json"), (4<<20)+1)
 			case "missing":
 				err = os.Remove(path)
 			case "changed":
@@ -246,6 +248,9 @@ func TestHostRejectsInconsistentPlan(t *testing.T) {
 			}
 			if err != nil {
 				t.Fatal(err)
+			}
+			if _, err := workflow.ReadHostStatus(t.Context(), root, first.ID, labRequest().Scope); err == nil {
+				t.Error("status accepted damaged ledger")
 			}
 			lab.stopAfterAllocation = false
 			if _, err := workflow.RunHost(t.Context(), root, labRequest(), first.ID, opts, lab, nil); err == nil || lab.allocations != 1 || lab.attachments != 0 {
@@ -273,5 +278,19 @@ func TestHostRejectsLinkedLedger(t *testing.T) {
 				t.Fatal(entries, err)
 			}
 		})
+	}
+}
+
+func BenchmarkHostStatus(b *testing.B) {
+	root, lab := b.TempDir(), &hostLab{}
+	r, err := workflow.RunHost(b.Context(), root, labRequest(), "", workflow.HostOptions{Apply: true}, lab, nil)
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		if current, err := workflow.ReadHostStatus(b.Context(), root, r.ID, r.Request.Scope); err != nil || !current.Verified {
+			b.Fatal(err)
+		}
 	}
 }

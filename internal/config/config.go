@@ -26,7 +26,7 @@ type Settings struct {
 	BAM         BAM    `yaml:"bam" json:"bam"`
 	DNS         DNS    `yaml:"dns" json:"dns"`
 	IPAM        IPAM   `yaml:"ipam" json:"ipam"`
-	SSH         SSH    `yaml:"ssh" json:"ssh"`
+	SSH         SSH    `yaml:"cache_node_ssh" json:"cache_node_ssh"`
 }
 
 // BAM defines the address manager endpoint and configuration scope.
@@ -127,8 +127,8 @@ func parseDocument(layout bootstrap.Env, doc bootstrap.SettingsFile, name, expec
 		return settings, path, err
 	}
 	if layout.Managed() {
-		if bootstrap.CheckModuleSettings(doc.Body) != nil {
-			return Settings{}, path, errors.New("请移除 bam.yml 的 environment 字段，改用 --environment")
+		if err := bootstrap.CheckModuleSettings(doc.Body); err != nil {
+			return Settings{}, path, fmt.Errorf("%w: %w", bootstrap.ErrConfig, err)
 		}
 		settings.Environment = name
 	}

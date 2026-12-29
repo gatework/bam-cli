@@ -1,11 +1,15 @@
 package cli
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"text/template"
 
 	"github.com/spf13/cobra"
+
+	ncli "github.com/gatework/netops/v2/cli"
 )
 
 const chineseUsage = `{{if .HasParent}}用法
@@ -37,6 +41,9 @@ const chineseUsage = `{{if .HasParent}}用法
 {{.InheritedFlags.FlagUsages | options}}{{end}}{{if and .HasParent .HasAvailableSubCommands}}
 
 运行 {{.CommandPath}} <子命令> --help 查看详细用法。{{end}}
+
+命令目录  {{.Root.Name}} commands --json
+项目主页  ` + ncli.ProjectURL + `
 `
 
 type helpExample struct {
@@ -71,6 +78,23 @@ var usage = template.Must(template.New("bam").Funcs(template.FuncMap{
 		return strings.TrimRight(strings.ReplaceAll(text, "(default true)", "（默认开启）"), " \n")
 	},
 }).Parse(chineseUsage))
+
+// Cobra handles -h before argument validation and pre-run hooks. Keep the
+// localized template for people while sharing the machine help document.
+func executeCLI(ctx context.Context, root *cobra.Command) (*cobra.Command, error) {
+	configureChineseHelp(root)
+	human := root.HelpFunc()
+	var helpErr error
+	root.SetHelpFunc(func(cmd *cobra.Command, args []string) {
+		if handled, err := ncli.WriteMachineHelp(cmd); handled {
+			helpErr = err
+			return
+		}
+		human(cmd, args)
+	})
+	cmd, err := root.ExecuteContextC(ctx)
+	return cmd, errors.Join(err, helpErr)
+}
 
 func configureChineseHelp(root *cobra.Command) {
 	root.SetUsageFunc(func(cmd *cobra.Command) error {
@@ -110,11 +134,11 @@ func localizeHelp(cmd *cobra.Command) {
 		cmd.Long = "通过命令路径查看用法和选项。"
 		cmd.Use = "help [命令]"
 		cmd.RunE = func(cmd *cobra.Command, args []string) error {
-			target, remaining, err := cmd.Root().Find(args)
+			_, remaining, err := cmd.Root().Find(args)
 			if err != nil || len(remaining) > 0 {
 				return invalid("未知帮助主题。运行 bam help 查看命令列表")
 			}
-			return target.Help()
+			return ncli.ShowHelp(cmd, args)
 		}
 	case "completion":
 		cmd.Args = argsCount(0)

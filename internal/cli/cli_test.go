@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/gatework/bam-cli/internal/cli"
+	ncli "github.com/gatework/netops/v2/cli"
 )
 
 func TestHelpOutputFailure(t *testing.T) {
@@ -64,8 +65,8 @@ func TestDetailedHelpAndCompletion(t *testing.T) {
 		{[]string{"help", "deploy"}, []string{"status", "wait", "--apply"}},
 		{[]string{"help", "host"}, []string{"resume", "IPv4", "网段", "--deploy"}},
 		{[]string{"help", "config", "check"}, []string{"--live"}},
-		{[]string{"--json", "--help"}, []string{"常用操作"}},
-		{[]string{"help", "deploy", "--json"}, []string{"部署", "--apply"}},
+		{[]string{"--json=false", "--help"}, []string{"常用操作"}},
+		{[]string{"help", "deploy", "--format=text"}, []string{"部署", "--apply"}},
 		{[]string{"deploy"}, []string{"用法", "status"}},
 		{[]string{"dns", "record"}, []string{"可用命令", "list"}},
 		{[]string{"completion"}, []string{"可用命令", "zsh"}},
@@ -230,7 +231,7 @@ func TestRecordListReportsMissingZoneAndCredential(t *testing.T) {
 func TestCacheFlushRejectsMissingCredentialBeforeStartingHosts(t *testing.T) {
 	t.Setenv("BAM_SSH_PASSWORD", "")
 	path := filepath.Join(t.TempDir(), "bam.yml")
-	data := []byte("ssh: {username: operator, host_timeout: 1ns, hosts: [192.0.2.1, 192.0.2.2]}")
+	data := []byte("cache_node_ssh: {username: operator, host_timeout: 1ns, hosts: [192.0.2.1, 192.0.2.2]}")
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -248,7 +249,7 @@ func TestCacheFlushRejectsMissingCredentialBeforeStartingHosts(t *testing.T) {
 func TestConfigRejectsPasswords(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "bam.yml")
-	source := []byte("bam: {username: operator, password: fixture-bam}\nssh: {username: operator, password: 'fixture&secret#21'}")
+	source := []byte("bam: {username: operator, password: fixture-bam}\ncache_node_ssh: {username: operator, password: 'fixture&secret#21'}")
 	if err := os.WriteFile(path, source, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -290,6 +291,32 @@ func TestVersionWithMachineOutput(t *testing.T) {
 		}
 		if err := json.Unmarshal(out.Bytes(), &doc); err != nil || code != 0 || doc.Operation != "bam.version" || doc.Schema != "gatework.operation.v2" || doc.Result.Version == "" {
 			t.Fatalf("%v: exit %d out %s err %s", args, code, out.String(), diag.String())
+		}
+	}
+}
+
+func TestCatalogSeparatesHelpGroupsFromRunnableParents(t *testing.T) {
+	t.Parallel()
+	var out, diag bytes.Buffer
+	code := ncli.Discover(t.Context(), cli.OperatorCommands(), []string{"commands", "--json"}, &out, &diag)
+	var doc struct {
+		Result struct {
+			Commands []struct {
+				Path     string
+				Runnable bool
+			}
+		}
+	}
+	if err := json.Unmarshal(out.Bytes(), &doc); err != nil || code != 0 {
+		t.Fatalf("catalog exit %d, output error %v: %s", code, err, diag.String())
+	}
+	paths := map[string]bool{}
+	for _, c := range doc.Result.Commands {
+		paths[c.Path] = c.Runnable
+	}
+	for name, want := range map[string]bool{"bam config": false, "bam dhcp": false, "bam ipam network": false, "bam dns": true, "bam deploy": true, "bam host": true, "bam ipam network get": true} {
+		if got, ok := paths[name]; !ok || got != want {
+			t.Errorf("%s: present=%t, runnable=%t, want runnable=%t", name, ok, got, want)
 		}
 	}
 }
