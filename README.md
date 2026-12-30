@@ -86,6 +86,24 @@ DNS 查询默认展示直接记录和转发配置。`--detail` 展开所选视�
 
 联机查询 IPv4 时，`--detail` 在文本中增加网段利用率和租约信息。离线地址登记和 JSON 保持相同的公开字段。按 MAC 查询可查看各个关联 IP 的分配状态。`bam bdds` 显示设备名称、管理 IP、服务 IP、服务器 ID 和接口 ID，`--detail` 补充接口名称和 xHA 成员。
 
+### 日常巡检
+
+`bam patrol --environment lab --detail` 与 MCP `bam_patrol` 只读本地成功查询，均不发起补采。可在该环境的 `config/bam/patrol.yml` 中放置最多 64 条关注记录。下面的样例与单域名单视图查询 `bam dns lookup app.example.com --view 10 --offline` 共用快照。
+
+```yaml
+targets:
+  - name: 内网应用
+    domain: app.example.com
+    view: 10
+    type: A
+    expected: ["192.0.2.10", "192.0.2.11"]
+    severity: high
+```
+
+按服务、配置、视图、完整查询参数匹配。A、AAAA、CNAME 分别比较完整集合，Host 按地址族拆分。每个视图单独配置，带 `--detail`、视图组或多域名的历史查询不能替代单视图查询。未配置清单时仅报告最近匹配的 DNS 查询时间及缺口。MCP 使用清单序号代替名称。
+
+默认只展示每项最近一次成功查询，变化待核。使用 `--before ID --after ID` 固定同一查询的有序快照。超过运行态复用窗口、视图不符或证据缺失时标为待核。完整成功查询无法反映此后是否尝试过失败的采集，报告保留 `latest_attempt_unknown` 和 `partial`，不作为常规巡检回执或实时 DNS 可达证明。
+
 ## DNS 记录与转发
 
 `bam dns`、`bam dns-forward` 和 `bam host` 优先选择 `dns.view_groups.default`，未配置该组时使用 `dns.default_view`。可用 `--view 10` 或 `--view-group site` 选择单个视图或一个已配置的组。两者互斥。按资源 ID 操作的单视图命令使用 `dns.default_view` 或显式视图。

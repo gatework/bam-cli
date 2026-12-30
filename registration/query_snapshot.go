@@ -90,33 +90,97 @@ func ReadQuery(ctx context.Context, path string, q QueryScope) (QuerySnapshot, e
 
 // ReadQuery checks the database identity before selecting a snapshot by scope.
 func (r Reader) ReadQuery(ctx context.Context, q QueryScope) (QuerySnapshot, error) {
-	var shot QuerySnapshot
-	err := r.read(ctx, func(db *sql.DB) error {
-		var exists bool
-		if err := db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name=?)", queryView).Scan(&exists); err != nil {
-			return fmt.Errorf("bam: inspect saved queries: %w", err)
-		}
-		if !exists {
-			return ErrNoSnapshot
-		}
-		var at, data string
-		err := db.QueryRowContext(ctx, `SELECT snapshot_id,observed_at,result_json FROM v1_bam_query_snapshots WHERE server=? AND configuration_id=? AND view_sha256=? AND operation=? AND query_sha256=? ORDER BY observed_at DESC,snapshot_id DESC LIMIT 1`, q.Server, q.ConfigurationID, q.ViewDigest, q.Operation, q.QueryDigest).Scan(&shot.ID, &at, &data)
-		if err != nil {
-			return fmt.Errorf("bam: saved query: %w", err)
-		}
-		shot.At, err = time.Parse(time.RFC3339Nano, at)
-		if err != nil {
-			return fmt.Errorf("bam: query timestamp: %w", err)
-		}
-		// Older snapshots may have used a broader list of public fields.
-		shot.Data, err = PublicQueryResult(json.RawMessage(data))
-		return err
-	})
-	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, sql.ErrNoRows) {
-		return QuerySnapshot{}, ErrNoSnapshot
-	}
+	shots, err := r.QuerySnapshots(ctx, q, "", "")
 	if err != nil {
 		return QuerySnapshot{}, err
 	}
-	return shot, nil
+	return shots[0], nil
+}
+
+// QuerySnapshots returns only the latest successful query unless the caller
+// explicitly pins a chronological pair. A missing reference never falls back
+// to an unrelated observation. The newest result comes first.
+func (r Reader) QuerySnapshots(ctx context.Context, q QueryScope, before, after string) ([]QuerySnapshot, error) {
+	if (before == "") != (after == "") || before != "" && before == after {
+		return nil, ErrNoSnapshot
+	}
+	var shots []QuerySnapshot
+	err := r.read(ctx, func(db *sql.DB) error {
+		if err := requireQueryView(ctx, db); err != nil {
+			return err
+		}
+		const selectSnapshot = `SELECT snapshot_id,observed_at,result_json FROM v1_bam_query_snapshots
+ WHERE server=? AND configuration_id=? AND view_sha256=? AND operation=? AND query_sha256=?`
+		stmt := selectSnapshot + ` ORDER BY observed_at DESC,snapshot_id DESC LIMIT 1`
+		args := []any{q.Server, q.ConfigurationID, q.ViewDigest, q.Operation, q.QueryDigest}
+		if after != "" {
+			stmt = selectSnapshot + ` AND snapshot_id IN (?,?) ORDER BY observed_at DESC,snapshot_id DESC LIMIT 2`
+			args = append(args, before, after)
+		}
+		rows, err := db.QueryContext(ctx, stmt, args...)
+		if err != nil {
+			return fmt.Errorf("bam: saved query: %w", err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var shot QuerySnapshot
+			var at, data string
+			if err := rows.Scan(&shot.ID, &at, &data); err != nil {
+				return err
+			}
+			shot.At, err = time.Parse(time.RFC3339Nano, at)
+			if err != nil {
+				return fmt.Errorf("bam: query timestamp: %w", err)
+			}
+			// Older snapshots may have used a broader list of public fields.
+			shot.Data, err = PublicQueryResult(json.RawMessage(data))
+			if err != nil {
+				return err
+			}
+			shots = append(shots, shot)
+		}
+		return rows.Err()
+	})
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, ErrNoSnapshot
+	}
+	if err != nil {
+		return nil, err
+	}
+	if len(shots) == 0 || after != "" && (len(shots) != 2 || shots[0].ID != after || shots[1].ID != before || !shots[0].At.After(shots[1].At)) {
+		return nil, ErrNoSnapshot
+	}
+	return shots, nil
+}
+
+func requireQueryView(ctx context.Context, db *sql.DB) error {
+	var exists bool
+	if err := db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name=?)", queryView).Scan(&exists); err != nil {
+		return fmt.Errorf("bam: inspect saved queries: %w", err)
+	}
+	if !exists {
+		return ErrNoSnapshot
+	}
+	return nil
+}
+
+// LatestQueryTime reports only the latest successful observation time in this
+// service, configuration, operation and view. It cannot establish DNS health.
+func (r Reader) LatestQueryTime(ctx context.Context, q QueryScope) (time.Time, error) {
+	var at string
+	err := r.read(ctx, func(db *sql.DB) error {
+		if err := requireQueryView(ctx, db); err != nil {
+			return err
+		}
+		return db.QueryRowContext(ctx, `SELECT observed_at FROM v1_bam_query_snapshots
+ WHERE server=? AND configuration_id=? AND view_sha256=? AND operation=? ORDER BY observed_at DESC LIMIT 1`,
+			q.Server, q.ConfigurationID, q.ViewDigest, q.Operation).Scan(&at)
+	})
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, sql.ErrNoRows) {
+		return time.Time{}, ErrNoSnapshot
+	}
+	if err != nil {
+		return time.Time{}, err
+	}
+	return time.Parse(time.RFC3339Nano, at)
 }
