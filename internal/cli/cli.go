@@ -18,6 +18,7 @@ import (
 	"github.com/gatework/bam/dns"
 	"github.com/gatework/bam/ipam"
 	ncli "github.com/gatework/netops/v2/cli"
+	"github.com/gatework/netops/v2/patrol"
 	"github.com/gatework/netops/v2/secret"
 	"github.com/gatework/netops/v2/term"
 )
@@ -85,6 +86,9 @@ func runWithInput(ctx context.Context, args []string, out, stderr io.Writer, in 
 		fmt.Fprintln(stderr, "bam：写入标准输出失败：", writeErr)
 		return term.ExitError
 	}
+	if code, ok := patrol.ExitCode(err); ok {
+		return code
+	}
 	if err != nil {
 		code := term.ExitError
 		if _, ok := errors.AsType[usageError](err); ok || errors.Is(err, ncli.ErrUsage) {
@@ -138,6 +142,9 @@ func newRoot(opts *options) *cobra.Command {
 		if err := opts.selectOutput(cmd); err != nil {
 			return err
 		}
+		if cmd.Name() == "patrol" && cmd.Flags().Changed("config") {
+			return invalid("巡检使用环境配置，请用 --environment 选择环境")
+		}
 		if err := opts.validateMode(cmd); err != nil {
 			return err
 		}
@@ -165,7 +172,7 @@ func newRoot(opts *options) *cobra.Command {
 		dnsCommands(opts), ipCommand(opts), ipAssignCommand(opts), hostCommands(opts), poolCommand(opts),
 		forward, flushCommand(opts), bddsCommand(opts), deployCommands(opts),
 		ipamCommands(opts), dhcpCommands(opts), batchCommand(opts),
-		reviewedChangeCommand(opts), configCommands(opts),
+		reviewedChangeCommand(opts), configCommands(opts), patrol.Command("bam", ReadPatrol),
 	)
 	root.AddGroup(
 		&cobra.Group{ID: "daily", Title: "常用操作"},
@@ -173,13 +180,14 @@ func newRoot(opts *options) *cobra.Command {
 	)
 	for _, cmd := range root.Commands() {
 		switch cmd.Name() {
-		case "dns", "ip", "ip-assign", "host", "dhcp-pool", "dns-forward", "dns-flush", "bdds", "deploy":
+		case "patrol", "dns", "ip", "ip-assign", "host", "dhcp-pool", "dns-forward", "dns-flush", "bdds", "deploy":
 			cmd.GroupID = "daily"
 		default:
 			cmd.GroupID = "tools"
 		}
 	}
 	root.Example = helpExamples(
+		helpExample{"bam patrol", "离线核对关注清单及 DNS 记录变化"},
 		helpExample{"bam dns app.example.com", "查询域名"},
 		helpExample{"bam dns app.example.com 192.0.2.2", "预览 A 记录"},
 		helpExample{"bam dns www.example.com app.example.com", "预览 CNAME"},

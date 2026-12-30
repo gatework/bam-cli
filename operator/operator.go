@@ -9,6 +9,7 @@ import (
 	domain "github.com/gatework/bam-cli/internal/cli"
 	"github.com/gatework/bam-cli/internal/workflow"
 	op "github.com/gatework/netops/v2/operator"
+	"github.com/gatework/netops/v2/patrol"
 )
 
 // Operations returns the executable tasks and human-operated routes.
@@ -21,7 +22,7 @@ func Operations() []op.Operation {
 		op.Route{Path: "change", Action: "apply", Effect: "operator_cli"},
 	)
 	root := domain.OperatorCommands()
-	items := op.Catalog(root, domain.RunOperation, linked)
+	items := patrol.Bind(op.Catalog(root, domain.RunOperation, linked), "bam", ReadPatrol)
 	for i := range items {
 		item := &items[i]
 		if item.ID == "bam.dns.record.list" || item.ID == "bam.dns.record.list.refresh" {
@@ -63,7 +64,7 @@ func Operations() []op.Operation {
 			}
 		case item.Effect == "operator_cli":
 			*item = humanInputs(*item, root)
-		case item.Effect == "read" && !strings.HasPrefix(item.ID, "bam.config.") && item.ID != "bam.change.show":
+		case item.Effect == "read" && item.ID != "bam.patrol" && !strings.HasPrefix(item.ID, "bam.config.") && item.ID != "bam.change.show":
 			// The binding injects --offline during execution. The discoverable
 			// route must also describe the safe command for a human caller.
 			item.Route = slices.Concat(item.Route, []string{"--offline"})

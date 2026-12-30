@@ -66,10 +66,6 @@ func (o *options) queryScope(cmd *cobra.Command, args []string, route operator.R
 	if err != nil {
 		return registration.QueryScope{}, err
 	}
-	u, err := url.Parse(settings.BAM.URL)
-	if err != nil {
-		return registration.QueryScope{}, invalid("BAM 服务地址无效")
-	}
 	selected := map[string]string{}
 	for name := range strings.FieldsSeq(route.Flags) {
 		if f := cmd.Flag(name); f != nil {
@@ -80,6 +76,16 @@ func (o *options) queryScope(cmd *cobra.Command, args []string, route operator.R
 			}
 			selected[name] = value
 		}
+	}
+	return savedScope(settings, args, route.Path, selected)
+}
+
+// savedScope is also the offline inspection key. Do not broaden a single-view
+// request to an arbitrary saved lookup of the same name.
+func savedScope(settings config.Settings, args []string, path string, selected map[string]string) (registration.QueryScope, error) {
+	u, err := url.Parse(settings.BAM.URL)
+	if err != nil {
+		return registration.QueryScope{}, invalid("BAM 服务地址无效")
 	}
 	normalized := slices.Clone(args)
 	for i, arg := range normalized {
@@ -103,7 +109,7 @@ func (o *options) queryScope(cmd *cobra.Command, args []string, route operator.R
 		Server:          u.Scheme + "://" + u.Host,
 		ConfigurationID: settings.BAM.ConfigurationID,
 		ViewDigest:      view,
-		Operation:       "bam." + route.Path,
+		Operation:       "bam." + path,
 		QueryDigest:     query,
 	}, err
 }

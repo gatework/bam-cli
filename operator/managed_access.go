@@ -10,7 +10,7 @@ func managedAccess(ops []native.Operation) []native.Operation {
 		{Effect: "verify", Permission: "verify", Scope: "receipt", Names: "change.verify"},
 		{Effect: "read", Permission: "sensitive_read", Scope: "environment", Names: "change.show config.check config.show host.status"},
 		{Effect: "read", Permission: "read", Scope: "environment", Names: `
-			bdds deploy.status dhcp-pool
+			patrol bdds deploy.status dhcp-pool
 			dhcp.range.get dhcp.range.list dhcp.reservation.get dhcp.reservation.list
 			dns.blacklist.get dns.blacklist.list dns-forward.get dns.lookup dns.override.get
 			dns.record.get dns.record.list dns.zone.get dns.zone.list
