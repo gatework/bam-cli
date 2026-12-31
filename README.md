@@ -88,7 +88,7 @@ DNS 查询默认展示直接记录和转发配置。`--detail` 展开所选视�
 
 ### 日常巡检
 
-`bam patrol --environment lab --detail` 与 MCP `bam_patrol` 只读本地成功查询，均不发起补采。可在该环境的 `config/bam/patrol.yml` 中放置最多 64 条关注记录。下面的样例与单域名单视图查询 `bam dns lookup app.example.com --view 10 --offline` 共用快照。
+`bam patrol --environment lab --detail` 与 MCP `bam_patrol` 只读本地成功查询和最近尝试回执，均不发起补采。可在该环境的 `config/bam/patrol.yml` 中放置最多 64 条关注记录。下面的样例与单域名单视图查询 `bam dns lookup app.example.com --view 10 --offline` 共用快照。
 
 ```yaml
 targets:
@@ -102,7 +102,20 @@ targets:
 
 按服务、配置、视图、完整查询参数匹配。A、AAAA、CNAME 分别比较完整集合，Host 按地址族拆分。每个视图单独配置，带 `--detail`、视图组或多域名的历史查询不能替代单视图查询。未配置清单时仅报告最近匹配的 DNS 查询时间及缺口。MCP 使用清单序号代替名称。
 
-默认只展示每项最近一次成功查询，变化待核。使用 `--before ID --after ID` 固定同一查询的有序快照。超过运行态复用窗口、视图不符或证据缺失时标为待核。完整成功查询无法反映此后是否尝试过失败的采集，报告保留 `latest_attempt_unknown` 和 `partial`，不作为常规巡检回执或实时 DNS 可达证明。
+默认只展示每项最近一次成功查询，变化待核。使用 `--before ID --after ID` 固定同一查询的有序快照。超过运行态复用窗口、视图不符或证据缺失时标为待核。手选快照只比较命中的关注项，未覆盖的视图单独列为待核。旧数据没有尝试回执时保留 `latest_attempt_unknown`。最近一次查询失败或中断时，旧的成功快照仍可查阅，`bam review` 分别显示历史结果和当前缺口。查询同一服务、配置和查询参数只保留一份最新尝试回执。
+
+固定复核时沿用 `bam review` 操作返回的 `--before`、`--after`、`--subject-key` 和 `--basis`。依据绑定对象、批次和规范化预期记录集，预期顺序不影响判断。若清单已变更，`review_basis_changed` 提示核对原预期，无法复现时保留待核。显式按今天的预期重评可以省略 `--basis`，此时 `decision_mode` 为 `current_conditions`。DNS 记录符合预期仍需另行核验业务结果。
+
+### 多视图变更对账
+
+普通多视图 DNS 变更在应用前保存执行 ID 和计划摘要。CLI 在每个写入或部署请求前记录意图，并分别保存响应状态与任务编号。未确认的写入不能据此重放。预览不会建立执行记录。
+
+```sh
+bam receipt --environment lab
+bam receipt <执行ID> --environment lab --json
+```
+
+省略执行 ID 时列出同一环境、服务和配置的最近 20 份回执。查询仅访问本地记录，未确认项请人工核对 BAM 审计历史。部署任务已提交、部署已完成和客户端实际解析成功须分别核验。Host 事务和单对象审批变更继续使用各自的回执。
 
 ## DNS 记录与转发
 

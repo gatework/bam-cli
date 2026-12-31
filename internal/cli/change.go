@@ -17,6 +17,8 @@ import (
 type step = workflow.Step
 
 type changeResult struct {
+	ExecutionID       string `json:"execution_id,omitempty"`
+	journal           *viewJournal
 	Environment       string `json:"environment,omitempty"`
 	Configuration     int64  `json:"configuration_id,omitempty"`
 	Server            string `json:"server,omitempty"`
@@ -108,15 +110,23 @@ func (o *options) executeChange(cmd *cobra.Command, api *session, service deploy
 	for i := range steps {
 		steps[i].State = "not_started"
 	}
+	var journal *viewJournal
 	var err error
+	if len(result.Views) > 1 {
+		journal, err = startViews(ctx, &result)
+		if err != nil {
+			return err
+		}
+		o.progress(cmd, "多视图回执  bam receipt %s", result.ExecutionID)
+	}
 	if o.parallelViews {
 		if o.forwardOutput != nil {
 			o.forwardOutput.stage("写入 BAM")
 		}
 		groups := workflow.GroupViews(steps)
-		err = workflow.RunParallel(ctx, len(groups), func(i int) error { return workflow.ApplySteps(ctx, groups[i], nil) })
+		err = workflow.RunParallel(ctx, len(groups), func(i int) error { return journal.apply(ctx, groups[i], nil) })
 	} else {
-		err = workflow.ApplySteps(ctx, steps, func(s step) {
+		err = journal.apply(ctx, steps, func(s step) {
 			if !fixedBinding && o.dnsRecord == nil {
 				o.progress(cmd, "正在%s%s", actionLabel(s.Action), stepScope(s))
 			}
@@ -139,7 +149,11 @@ func (o *options) finishDeployment(cmd *cobra.Command, api *session, service dep
 		o.progress(cmd, "正在提交 %s 部署", service)
 	}
 	var err error
-	result.Deployments, err = api.deploy(cmd.Context(), service, result.Targets, o.wait, o.writeOptions())
+	if result.journal == nil {
+		result.Deployments, err = api.deploy(cmd.Context(), service, result.Targets, o.wait, o.writeOptions())
+	} else {
+		result.Deployments, err = api.deployViews(cmd.Context(), result.Targets, o.wait, o, []*viewJournal{result.journal})
+	}
 	if err != nil {
 		result.State = "partial"
 	} else if !o.wait {

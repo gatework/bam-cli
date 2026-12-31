@@ -14,7 +14,7 @@ import (
 
 	"github.com/gatework/bam-cli/internal/cache"
 	"github.com/gatework/bam-cli/internal/config"
-	"github.com/gatework/bam/deployment"
+
 	"github.com/gatework/netops/v2/secret"
 )
 
@@ -314,7 +314,13 @@ func (p *dnsBatchPhase) finish(cmd *cobra.Command, o *options, connection *comma
 		o.deployProgress(cmd, len(changed), len(ordered))
 		err = connection.run(cmd.Context(), func(api *session) error {
 			var deployErr error
-			deployments, deployErr = api.deploy(cmd.Context(), deployment.DNS, ordered, wait, o.writeOptions())
+			var journals []*viewJournal
+			for _, i := range changed {
+				if result, ok := results[i].Result.(changeResult); ok && result.journal != nil {
+					journals = append(journals, result.journal)
+				}
+			}
+			deployments, deployErr = api.deployViews(cmd.Context(), ordered, wait, o, journals)
 			return deployErr
 		})
 		p.blocked = err != nil

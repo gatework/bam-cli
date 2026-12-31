@@ -142,7 +142,7 @@ func newRoot(opts *options) *cobra.Command {
 		if err := opts.selectOutput(cmd); err != nil {
 			return err
 		}
-		if cmd.Name() == "patrol" && cmd.Flags().Changed("config") {
+		if (cmd.Name() == "patrol" || cmd.Name() == "review") && cmd.Flags().Changed("config") {
 			return invalid("巡检使用环境配置，请用 --environment 选择环境")
 		}
 		if err := opts.validateMode(cmd); err != nil {
@@ -171,8 +171,8 @@ func newRoot(opts *options) *cobra.Command {
 	root.AddCommand(
 		dnsCommands(opts), ipCommand(opts), ipAssignCommand(opts), hostCommands(opts), poolCommand(opts),
 		forward, flushCommand(opts), bddsCommand(opts), deployCommands(opts),
-		ipamCommands(opts), dhcpCommands(opts), batchCommand(opts),
-		reviewedChangeCommand(opts), configCommands(opts), patrol.Command("bam", ReadPatrol),
+		ipamCommands(opts), dhcpCommands(opts), batchCommand(opts), receiptCommand(opts),
+		reviewedChangeCommand(opts), configCommands(opts), patrol.Command("bam", ReadPatrol), patrol.ReviewCommand("bam", ReadPatrol),
 	)
 	root.AddGroup(
 		&cobra.Group{ID: "daily", Title: "常用操作"},
@@ -180,7 +180,7 @@ func newRoot(opts *options) *cobra.Command {
 	)
 	for _, cmd := range root.Commands() {
 		switch cmd.Name() {
-		case "patrol", "dns", "ip", "ip-assign", "host", "dhcp-pool", "dns-forward", "dns-flush", "bdds", "deploy":
+		case "patrol", "review", "dns", "ip", "ip-assign", "host", "dhcp-pool", "dns-forward", "dns-flush", "bdds", "deploy":
 			cmd.GroupID = "daily"
 		default:
 			cmd.GroupID = "tools"
