@@ -274,3 +274,28 @@ func TestManifestDNSScopeUsesDailyDefaults(t *testing.T) {
 		t.Fatalf("unexpected manifest views: %s", out)
 	}
 }
+
+func TestMultiViewInterruptedReadback(t *testing.T) {
+	path, api := mockDNSScope(t, 1)
+	t.Setenv("GATEWORK_DATA_HOME", t.TempDir())
+	code, out, diag := invoke(t, path, "dns", "app.example.test", "192.0.2.2", "--apply")
+	var reply struct {
+		ID string `json:"execution_id"`
+	}
+	if code == 0 || api.writes.Load() == 0 || json.Unmarshal([]byte(out), &reply) != nil || reply.ID == "" {
+		t.Fatalf("missing failed receipt: writes=%d %s %s", api.writes.Load(), out, diag)
+	}
+	calls := api.requests.Load()
+	code, out, diag = invoke(t, path, "receipt", reply.ID)
+	if code != 0 || !strings.Contains(out, reply.ID) || !strings.Contains(out, "rejected") || api.requests.Load() != calls {
+		t.Fatalf("cannot verify offline: %s %s", out, diag)
+	}
+	code, out, diag = invokeHuman(t, path, "receipt")
+	if code != 0 || !strings.Contains(out, reply.ID) || !strings.Contains(out, "已拒绝") || api.requests.Load() != calls {
+		t.Fatalf("missing local list: %d %s %s", code, out, diag)
+	}
+	code, out, diag = invokeNative(t, path, "receipt", "not-an-id")
+	if code != 2 || api.requests.Load() != calls {
+		t.Fatalf("invalid ID: %d %s %s", code, out, diag)
+	}
+}

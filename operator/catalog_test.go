@@ -30,7 +30,7 @@ func TestCatalogSeparatesReadRefreshAndPreview(t *testing.T) {
 			}
 			switch permission {
 			case "read":
-				if item.Effect != "read" || !slices.Contains(item.Route, "--offline") && item.ID != "bam.patrol" {
+				if item.Effect != "read" || !slices.Contains(item.Route, "--offline") && item.ID != "bam.patrol" && item.ID != "bam.review" {
 					t.Errorf("%s missing offline scope: %v", item.ID, item.Route)
 				}
 			case "online_read":
@@ -89,9 +89,9 @@ func TestLinkedReadsExecuteOfflineAndRecordGetRequiresZone(t *testing.T) {
 		if permission != "read" && permission != "online_read" {
 			continue
 		}
-		if item.ID == "bam.patrol" {
+		if item.ID == "bam.patrol" || item.ID == "bam.review" {
 			// A typed, archive-only source has no live argv path.
-			if _, err := item.Invoke(t.Context(), map[string]any{"live": true}); permission != "read" || !errors.Is(err, op.ErrArguments) || !slices.Equal(item.Route, []string{"bam", "patrol"}) {
+			if _, err := item.Invoke(t.Context(), map[string]any{"live": true}); permission != "read" || !errors.Is(err, op.ErrArguments) || !slices.Equal(item.Route, strings.Split(item.ID, ".")) {
 				t.Fatalf("patrol must deny live requests: %s %v %v", permission, item.Route, err)
 			}
 			continue

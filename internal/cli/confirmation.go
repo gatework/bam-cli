@@ -23,7 +23,7 @@ var errPlanChanged = errors.New("任务与预览不符，请重新核对清单")
 
 func (o *options) review(cmd *cobra.Command, api *session, result *changeResult) error {
 	destructive := workflow.Destructive(result.Steps)
-	if !destructive && !o.deferDeployment && o.confirm == "" {
+	if !destructive && !o.deferDeployment && o.confirm == "" && len(result.Views) < 2 {
 		return nil
 	}
 	opts := map[string]string{}

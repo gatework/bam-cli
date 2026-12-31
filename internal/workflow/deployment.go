@@ -39,7 +39,20 @@ type Deployment struct {
 
 // Deploy submits each server once and optionally waits for its terminal task state.
 func Deploy(ctx context.Context, client *deployment.Client, service deployment.Service, servers []Target, wait bool, options []bam.WriteOption) ([]Deployment, error) {
-	results, failure := submitDeployments(ctx, client, service, servers, wait, options)
+	return DeployRecorded(ctx, client, service, servers, wait, options, nil)
+}
+
+// DeployRecorded records dispatch intents before submission and persists
+// each acknowledgement separately, including during multi-server waits.
+func DeployRecorded(ctx context.Context, client *deployment.Client, service deployment.Service, servers []Target, wait bool, options []bam.WriteOption, record func(Deployment) error) (results []Deployment, failure error) {
+	results, failure = submitDeployments(ctx, client, service, servers, wait, options, record)
+	if record != nil {
+		defer func() {
+			for _, r := range results {
+				failure = errors.Join(failure, record(r))
+			}
+		}()
+	}
 	pending, receiptErr := deploymentTasks(results)
 	failure = errors.Join(failure, receiptErr)
 	if !wait {
@@ -145,7 +158,7 @@ func taskError(task deployment.Task) error {
 	return err
 }
 
-func submitDeployments(ctx context.Context, client *deployment.Client, service deployment.Service, servers []Target, wait bool, options []bam.WriteOption) ([]Deployment, error) {
+func submitDeployments(ctx context.Context, client *deployment.Client, service deployment.Service, servers []Target, wait bool, options []bam.WriteOption, record func(Deployment) error) ([]Deployment, error) {
 	maxConcurrentDeployments := 1
 	if service == deployment.DNS {
 		maxConcurrentDeployments = 5
@@ -156,7 +169,16 @@ func submitDeployments(ctx context.Context, client *deployment.Client, service d
 		results[i] = target.Result("not_started")
 	}
 	err := runDeploymentTargets(ctx, len(servers), maxConcurrentDeployments, func(i int) {
+		if record != nil {
+			if err := record(servers[i].Result("write_intent")); err != nil {
+				failures[i] = err
+				return
+			}
+		}
 		results[i], failures[i] = submitDeployment(ctx, client, service, servers[i], wait, options)
+		if record != nil {
+			failures[i] = errors.Join(failures[i], record(results[i]))
+		}
 	})
 	return results, errors.Join(err, errors.Join(failures...))
 }

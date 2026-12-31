@@ -185,7 +185,15 @@ func (q *queryObservation) record(value any) error {
 	return nil
 }
 
-func (o *options) refreshQuery(cmd *cobra.Command, args []string, run commandFunc, path, name string, q registration.QueryScope) error {
+func (o *options) refreshQuery(cmd *cobra.Command, args []string, run commandFunc, path, name string, q registration.QueryScope) (resultErr error) {
+	var snapshotID string
+	if q.Operation == "bam.dns.lookup" {
+		st, attempt, err := startLookup(cmd.Context(), name, q)
+		if err != nil {
+			return err
+		}
+		defer func() { resultErr = errors.Join(resultErr, attempt.finish(cmd.Context(), st, snapshotID)) }()
+	}
 	var observation queryObservation
 	o.observation = &observation
 	defer func() { o.observation = nil }()
@@ -211,6 +219,7 @@ func (o *options) refreshQuery(cmd *cobra.Command, args []string, run commandFun
 	if err != nil {
 		return err
 	}
+	snapshotID = shot.ID
 	if !o.json {
 		return nil
 	}

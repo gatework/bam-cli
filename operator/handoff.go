@@ -19,6 +19,8 @@ func humanInputs(item op.Operation, root *cobra.Command) op.Operation {
 	var parts []op.HandoffOperand
 	one := func(name string) { parts = []op.HandoffOperand{{Name: name}} }
 	switch path {
+	case "receipt":
+		parts = []op.HandoffOperand{{Name: "execution-id", Optional: true}}
 	case "deploy":
 		parts = []op.HandoffOperand{{Name: "service", Values: []string{"dns", "dhcp"}}}
 	case "deploy.wait":

@@ -10,7 +10,7 @@ func managedAccess(ops []native.Operation) []native.Operation {
 		{Effect: "verify", Permission: "verify", Scope: "receipt", Names: "change.verify"},
 		{Effect: "read", Permission: "sensitive_read", Scope: "environment", Names: "change.show config.check config.show host.status"},
 		{Effect: "read", Permission: "read", Scope: "environment", Names: `
-			patrol bdds deploy.status dhcp-pool
+			patrol review bdds deploy.status dhcp-pool
 			dhcp.range.get dhcp.range.list dhcp.reservation.get dhcp.reservation.list
 			dns.blacklist.get dns.blacklist.list dns-forward.get dns.lookup dns.override.get
 			dns.record.get dns.record.list dns.zone.get dns.zone.list
@@ -26,7 +26,7 @@ func managedAccess(ops []native.Operation) []native.Operation {
 			ip.refresh ipam.address.list.refresh ipam.network.get.refresh ipam.network.list.refresh
 		`},
 		{Effect: "operator_cli", Permission: "operator_cli", Scope: "environment", Names: `
-			change.apply batch deploy deploy.wait dhcp-pool.add dhcp-pool.update
+			change.apply batch receipt deploy deploy.wait dhcp-pool.add dhcp-pool.update
 			dhcp.range.add dhcp.range.delete dhcp.range.update
 			dhcp.reservation.add dhcp.reservation.delete dhcp.reservation.fix dhcp.reservation.update
 			dns dns.blacklist.add dns.blacklist.delete dns.blacklist.update dns.override.set

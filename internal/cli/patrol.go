@@ -21,6 +21,7 @@ import (
 	"github.com/gatework/netops/v2/bootstrap"
 	op "github.com/gatework/netops/v2/operator"
 	"github.com/gatework/netops/v2/patrol"
+	"github.com/gatework/netops/v2/store"
 	"github.com/gatework/netops/v2/term"
 )
 
@@ -211,8 +212,8 @@ func prepareDNS(watches []dnsWatch, assistant bool) error {
 	return nil
 }
 
-// ReadPatrol checks only successful local observations. A failed live query
-// leaves no observation, so a matching snapshot cannot certify current health.
+// ReadPatrol keeps the latest attempt separate from saved complete observations.
+// A pinned pair proves only that historical difference, never a live result.
 func ReadPatrol(ctx context.Context, q patrol.Query) (patrol.Report, error) {
 	out := patrol.Report{Module: "bam", Source: "saved_dns_queries", Gaps: []string{"latest_attempt_unknown"}}
 	if op.DeviceAuthorization(ctx) != nil {
@@ -264,6 +265,13 @@ func inspectDNS(ctx context.Context, q patrol.Query, settings config.Settings, r
 		ttl = q.Profile.RuntimeTTL
 	}
 	partial := false
+	out.Gaps = nil
+	out.Coverage = map[string]int{"targets": len(watches)}
+	matched := 0
+	st, err := lookupStore(q.Layout, q.Environment, false)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return out, err
+	}
 	for _, watch := range watches {
 		scope, err := watch.scope(settings)
 		if err != nil {
@@ -273,10 +281,19 @@ func inspectDNS(ctx context.Context, q patrol.Query, settings config.Settings, r
 		if err != nil && !errors.Is(err, registration.ErrNoSnapshot) {
 			return out, err
 		}
-		if len(shots) == 0 && q.After != "" {
+		item, err := watch.item(ctx, q, st, scope, shots, ttl)
+		if err != nil {
+			return out, err
+		}
+		if !q.MatchesReview(ctx, item) {
 			continue
 		}
-		item := watch.inspect(shots, q.Now, ttl)
+		if len(shots) > 0 {
+			matched++
+		}
+		if q.After == "" {
+			recordAttemptCoverage(&out, item)
+		}
 		if item.Change == "incomparable" && (q.After != "" || item.Status == "unknown") {
 			partial = true
 		} else if item.Change != "incomparable" {
@@ -290,7 +307,18 @@ func inspectDNS(ctx context.Context, q patrol.Query, settings config.Settings, r
 		}
 		out.Items = append(out.Items, item)
 	}
+	return dnsCoverage(q, out, matched, partial), nil
+}
+
+func dnsCoverage(q patrol.Query, out patrol.Report, matched int, partial bool) patrol.Report {
+	out.Coverage["targets"] = len(out.Items)
+	out.Coverage["observed"] = matched
+	out.Coverage["missing"] = len(out.Items) - matched
 	out.Checked = len(out.Items)
+	if q.After != "" && matched == 0 {
+		out.Checked = 0
+		out.Items = nil
+	}
 	if out.Checked == 0 {
 		out.Comparable = false
 		out.Gaps = append(out.Gaps, "snapshot_unavailable")
@@ -301,5 +329,53 @@ func inspectDNS(ctx context.Context, q patrol.Query, settings config.Settings, r
 	if partial || (q.After != "" && !out.Comparable) {
 		out.Gaps = append(out.Gaps, "query_history_incomplete")
 	}
-	return out, nil
+	return out
+}
+
+func (t *dnsWatch) item(ctx context.Context, q patrol.Query, st *store.Store, scope registration.QueryScope, shots []registration.QuerySnapshot, ttl time.Duration) (patrol.Item, error) {
+	item := t.inspect(shots, q.Now, ttl)
+	id, err := scopeFingerprint(scope)
+	if err != nil {
+		return item, err
+	}
+	item.Identity = id + "/" + t.Type
+	// Normalize and sort before fingerprinting. Record values cannot contain NUL.
+	// Keep the object identity stable when the expectation changes.
+	item.DecisionInputs = "dns.v1\x00" + strings.Join(t.Expected, "\x00")
+	item.DecisionMode = "current_conditions"
+	item.Layer = "configuration"
+	item.Verify = []string{"核对该视图的部署回执", "从受影响客户端取得变更后的 DNS 回答，核对目标记录集和实际业务访问结果"}
+	if len(shots) > 0 {
+		item.ObservedAt = shots[0].At
+	} else {
+		item.Unobserved = true
+		item.Gaps = append(item.Gaps, "query_not_covered")
+	}
+	if item.Status == "unknown" && len(shots) > 0 {
+		item.Gaps = append(item.Gaps, "dns_evidence_incomplete")
+	}
+	if q.After == "" {
+		gap, err := lookupGap(ctx, st, scope, shots, q.Now)
+		if err != nil {
+			return item, err
+		}
+		if gap != "" {
+			item.Gaps = append(item.Gaps, gap)
+			if gap == "latest_attempt_failed" || gap == "latest_attempt_incomplete" {
+				item.Summary += "。最近一次查询失败或未确认，当前待核"
+			}
+		}
+	}
+	return item, nil
+}
+
+func recordAttemptCoverage(out *patrol.Report, item patrol.Item) {
+	for _, gap := range item.Gaps {
+		if strings.HasPrefix(gap, "latest_attempt_") {
+			out.Gaps = append(out.Gaps, gap)
+			out.Coverage[gap]++
+			return
+		}
+	}
+	out.Coverage["latest_success"]++
 }
